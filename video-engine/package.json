@@ -1,0 +1,20 @@
+{
+  "name": "bloxstash-video-engine",
+  "private": true,
+  "type": "module",
+  "description": "Shared dependencies for BloxStash video projects (copies of the roblox-reels hat-town template live in projects/).",
+  "dependencies": {
+    "@react-three/fiber": "^8.17.10",
+    "@remotion/bundler": "^4.0.0",
+    "@remotion/cli": "^4.0.0",
+    "@remotion/player": "^4.0.549",
+    "@remotion/renderer": "^4.0.0",
+    "@remotion/three": "^4.0.0",
+    "@types/three": "^0.170.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0",
+    "three": "^0.170.0",
+    "typescript": "^5.6.0"
+  }
+}

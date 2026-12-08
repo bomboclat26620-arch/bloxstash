@@ -1,0 +1,330 @@
+// BloxStash online hub (Render Free web service; also runs on this PC for testing).
+// Light work only: accounts and members, per-person encrypted AI keys, projects with story versions, AI story writing
+// (same prompt and skill files as the PC: roblox-in-this-town + roblox-reels), the render queue, and signed storage
+// links. The 3D rendering (roblox-reels: Remotion + three.js + FFmpeg + Kokoro + Whisper, captions skill, QA) runs on
+// the owner's PC: its render agent (local-worker/agent.js) polls /agent/* with AGENT_TOKEN, renders, uploads.
+// Start: node server/hub.mjs    Env: see render.yaml (DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+// APP_ENCRYPTION_KEY, AGENT_TOKEN, OWNER_SETUP_CODE). Without them it uses local test values in video-engine/hub/.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { openDb, migrate } from './db.mjs';
+import { makeAuth, atLeast } from './auth.mjs';
+import { makeStorage } from './storage.mjs';
+import { skillPack, brief } from '../local-worker/story-writer.js';
+import { chat, testProvider, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
+import { DURATION, clampTarget } from '../local-worker/duration.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.PORT || 8095);
+const HOST = process.env.RENDER ? '0.0.0.0' : (process.env.HOST || '127.0.0.1');
+const ORIGIN = (process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || `http://127.0.0.1:${PORT}`).replace(/\/$/, '');
+const SECURE = ORIGIN.startsWith('https://');
+const LOCAL = path.join(ROOT, 'video-engine', 'hub');
+const UI = path.join(ROOT, 'online');
+fs.mkdirSync(LOCAL, { recursive: true });
+// local test secrets (on Render these come from the dashboard / generateValue and are never written to disk)
+const localSecret = (name) => { const f = path.join(LOCAL, `.${name}`); if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 }); return fs.readFileSync(f, 'utf8').trim(); };
+const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KEY || localSecret('encryption-key')).digest();
+const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
+const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
+
+const db = await openDb({ file: path.join(LOCAL, 'hub.db') });
+await migrate(db);
+const auth = makeAuth(db, { setupCode: SETUP_CODE });
+const store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
+await store.init().catch((e) => console.error('storage init:', e.message));
+if (!(await auth.hasOwner())) console.log(process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE from your Render dashboard.' : `No owner yet. Local test setup code: ${SETUP_CODE}`);
+
+const now = () => new Date().toISOString();
+const err = (code, message) => Object.assign(new Error(message), { code });
+const enc = (t) => { const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', ENC_KEY, iv); const d = Buffer.concat([c.update(String(t), 'utf8'), c.final()]); return [iv, c.getAuthTag(), d].map((b) => b.toString('base64')).join('.'); };
+const dec = (s) => { const [iv, tag, d] = String(s).split('.').map((x) => Buffer.from(x, 'base64')); const c = crypto.createDecipheriv('aes-256-gcm', ENC_KEY, iv); c.setAuthTag(tag); return Buffer.concat([c.update(d), c.final()]).toString('utf8'); };
+const metaGet = async (k, d = null) => { const r = await db.one('SELECT v FROM meta WHERE k=$1', [k]); return r ? JSON.parse(r.v) : d; };
+const metaSet = (k, v) => db.q('INSERT INTO meta(k,v) VALUES($1,$2) ON CONFLICT (k) DO UPDATE SET v=excluded.v', [k, JSON.stringify(v)]);
+
+// ------------------------------------------------------------------ http helpers
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  ...(SECURE ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}) };
+const send = (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SEC }); res.end(JSON.stringify(v)); };
+async function body(req, limit = 3e5) { let n = 0; const c = []; for await (const x of req) { n += x.length; if (n > limit) throw err(413, 'Too large.'); c.push(x); } return c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; }
+const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+const setCookie = (res, t, age = 30 * 86400) => res.setHeader('Set-Cookie', `bx_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${SECURE ? '; Secure' : ''}`);
+const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+const csrfOk = (req) => ['GET', 'HEAD'].includes(req.method) || (req.headers['x-bloxstash'] === '1' && (!req.headers.origin || req.headers.origin === ORIGIN));
+const hits = new Map();
+const rateOk = (req, max = 300) => { const k = ipOf(req), t = Math.floor(Date.now() / 60000), h = hits.get(k); if (!h || h.t !== t) { hits.set(k, { t, n: 1 }); return true; } return ++h.n <= max; };
+
+// ------------------------------------------------------------------ projects
+const MAX_ACTIVE = 2; // fair use of the one render PC
+const loadP = async (id) => { const r = await db.one('SELECT * FROM projects WHERE id=$1', [id]); if (!r) throw err(404, 'Project not found.'); return { ...r, data: JSON.parse(r.data) }; };
+const canRead = (u, p) => p.owner_id === u.id || p.visibility === 'shared';
+const canWrite = (u, p, del = false) => u.role !== 'viewer' && (p.owner_id === u.id || (p.visibility === 'shared' && atLeast(u.role, del ? 'admin' : 'editor')));
+async function getP(u, id, write = false) { const p = await loadP(id); if (!canRead(u, p)) throw err(404, 'Project not found.'); if (write && !canWrite(u, p)) throw err(403, 'This project is read-only for you.'); return p; }
+async function saveP(p, rev = null) {
+  const r = await db.q('UPDATE projects SET data=$1, status=$2, visibility=$3, rev=rev+1, updated_at=$4 WHERE id=$5' + (rev != null ? ' AND rev=$6' : '') + ' RETURNING rev', [JSON.stringify(p.data), p.status, p.visibility, now(), p.id, ...(rev != null ? [rev] : [])]);
+  if (!r.length) throw err(409, 'This project was changed elsewhere (another window or member). Reload to see the newest version; your text is kept in the editor.');
+  p.rev = r[0].rev; return p;
+}
+async function view(u, p) {
+  const files = await db.q('SELECT name, path, size, version, created_at FROM files WHERE project_id=$1 ORDER BY version DESC, name', [p.id]);
+  const job = await db.one('SELECT id, kind, state, progress, error, updated_at FROM jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1', [p.id]);
+  const links = {};
+  for (const f of files) { const key = `${f.name}@${f.version}`; if (!links[f.name]) links[f.name] = { ...f, key, url: await store.downloadUrl(f.path, null, 3600), download: await store.downloadUrl(f.path, `${(p.data.title || 'video').replace(/[^\w\- ]/g, '').trim() || 'video'}-${f.name}`, 3600) }; }
+  return { id: p.id, ownerId: p.owner_id, mine: p.owner_id === u.id, visibility: p.visibility, status: p.status, rev: p.rev, createdAt: p.created_at, updatedAt: p.updated_at, ...p.data, files: links, job: job ? { ...job, progress: job.progress ? JSON.parse(job.progress) : null } : null, canWrite: canWrite(u, p) };
+}
+const STR = (v, n) => String(v ?? '').slice(0, n);
+async function libSnapshot() { return metaGet('library', { characters: [], worlds: [] }); }
+
+// ------------------------------------------------------------------ AI keys (per person, encrypted; owner can share)
+async function keyFor(u, provider) {
+  const own = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, provider]);
+  if (own) return { key: dec(own.secret), model: own.model, mine: true };
+  const shared = await db.one("SELECT k.* FROM user_keys k JOIN users u ON u.id=k.user_id WHERE k.provider=$1 AND k.shared=1 AND u.role='owner'", [provider]);
+  return shared ? { key: dec(shared.secret), model: shared.model, mine: false } : null;
+}
+async function keysView(u) {
+  const own = await db.q('SELECT provider, last4, model, shared, status, updated_at FROM user_keys WHERE user_id=$1', [u.id]);
+  const shared = await db.q("SELECT k.provider, k.model FROM user_keys k JOIN users u ON u.id=k.user_id WHERE k.shared=1 AND u.role='owner' AND k.user_id<>$1", [u.id]);
+  const out = {};
+  for (const k of own) out[k.provider] = { saved: true, last4: k.last4, model: k.model, shared: !!Number(k.shared), status: k.status ? JSON.parse(k.status) : null };
+  for (const k of shared) if (!out[k.provider]) out[k.provider] = { saved: true, sharedByOwner: true, model: k.model };
+  return out;
+}
+
+// ------------------------------------------------------------------ story writer (async run per project)
+const runs = new Map();
+async function startWriter(u, p, action, via) {
+  if (p.data.writer?.state === 'running' && runs.has(p.id)) throw err(409, 'The story writer is already running for this project.');
+  const order = via && via !== 'auto' ? [via] : Object.keys(TEXT_PROVIDERS);
+  let pick = null;
+  for (const id of order) { const k = await keyFor(u, id); if (k) { pick = { id, ...k }; break; } }
+  if (!pick) {
+    p.data.writer = { state: 'failed', action, at: now(), diagnostic: { kind: 'not_configured', cause: causeOf('not_configured'), details: 'Add an OpenAI, Groq or Gemini key in Connect AI (or ask the owner to share one).', possibleCauses: [], actions: ['Open Connect AI'] } };
+    return saveP(p);
+  }
+  const runId = crypto.randomUUID();
+  p.data.writer = { state: 'running', action, route: pick.id, runId, startedAt: now() };
+  await saveP(p);
+  const ac = new AbortController();
+  runs.set(p.id, { runId, ac });
+  const lib = await libSnapshot();
+  const pack = skillPack();
+  const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
+  (async () => {
+    let result;
+    try {
+      const text = await chat(pick.id, { system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), key: pick.key, model: pick.model || undefined, signal: ac.signal });
+      let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
+      const script = String(json?.script || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
+      if (script.split('\n').length < 8 || script.split(/\s+/).length < 120) throw Object.assign(new Error('The answer was not a usable script.'), { kind: 'invalid_response' });
+      result = { ok: true, script, json };
+    } catch (e) { result = { ok: false, kind: e.kind || 'invalid_response', message: e.message }; }
+    if (runs.get(p.id)?.runId !== runId) return; // cancelled or superseded: never write
+    runs.delete(p.id);
+    const fresh = await loadP(p.id);
+    if (fresh.data.writer?.runId !== runId) return;
+    if (result.ok) {
+      if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
+      Object.assign(fresh.data, { script: result.script, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
+      if (['story_approved'].includes(fresh.status)) fresh.status = 'draft';
+    } else fresh.data.writer = { state: 'failed', action, route: pick.id, finishedAt: now(), diagnostic: { kind: result.kind, cause: causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
+    await saveP(fresh).catch(() => {});
+  })();
+}
+
+// ------------------------------------------------------------------ queue
+async function queueJob(u, p, kind) {
+  const active = await db.one("SELECT COUNT(*) AS n FROM jobs WHERE owner_id=$1 AND state IN ('queued','running')", [p.owner_id]);
+  if (Number(active.n) >= MAX_ACTIVE) throw err(429, `At most ${MAX_ACTIVE} videos per person can wait or render at once. Nothing was lost; try again when one finishes.`);
+  const dup = await db.one("SELECT id FROM jobs WHERE project_id=$1 AND state IN ('queued','running')", [p.id]);
+  if (dup) throw err(409, 'This project is already in the render queue.');
+  const id = crypto.randomUUID();
+  await db.q('INSERT INTO jobs(id,project_id,owner_id,kind,state,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, p.id, p.owner_id, kind, 'queued', now(), now()]);
+  return id;
+}
+async function agentInfo() { const a = await metaGet('agent', null); return { online: !!a && Date.now() - Date.parse(a.seen) < 120000, lastSeen: a?.seen || null, pcName: a?.name || null }; }
+
+// ------------------------------------------------------------------ routes
+async function authRoutes(req, res, url, u) {
+  const p = url.pathname, m = req.method, ip = ipOf(req), ua = req.headers['user-agent'];
+  const need = (role) => { if (!u) throw err(401, 'Sign in first.'); if (!atLeast(u.role, role)) throw err(403, 'Your role does not allow this.'); };
+  let x;
+  if (p === '/auth/status') return send(res, 200, { setupNeeded: !(await auth.hasOwner()), signedIn: !!u });
+  if (p === '/auth/setup' && m === 'POST') { const b = await body(req); await auth.setupOwner(b, ip); setCookie(res, await auth.login(b, ip, ua)); return send(res, 200, { ok: true }); }
+  if (p === '/auth/login' && m === 'POST') { setCookie(res, await auth.login(await body(req), ip, ua)); return send(res, 200, { ok: true }); }
+  if (p === '/auth/logout' && m === 'POST') { await auth.logout(cookies(req).bx_s); setCookie(res, '', 0); return send(res, 200, { ok: true }); }
+  if ((x = p.match(/^\/auth\/invite\/([\w-]{20,80})$/))) { if (m === 'GET') return send(res, 200, await auth.inviteInfo(x[1])); if (m === 'POST') { setCookie(res, await auth.acceptInvite(x[1], await body(req), ip, ua)); return send(res, 200, { ok: true }); } }
+  if ((x = p.match(/^\/auth\/reset\/([\w-]{20,80})$/)) && m === 'POST') { await auth.useReset(x[1], (await body(req)).password, ip); return send(res, 200, { ok: true }); }
+  if (p === '/auth/members' && m === 'GET') { need('admin'); return send(res, 200, { members: await auth.members(), invites: await auth.listInvites() }); }
+  if (p === '/auth/invites' && m === 'POST') { need('admin'); return send(res, 200, { link: `${ORIGIN}/#/invite/${await auth.createInvite(u, await body(req))}` }); }
+  if ((x = p.match(/^\/auth\/invites\/([a-f0-9]{12})$/)) && m === 'DELETE') { need('admin'); await auth.revokeInvite(u, x[1]); return send(res, 200, { ok: true }); }
+  if ((x = p.match(/^\/auth\/members\/([\w-]{36})$/)) && m === 'PATCH') { need('admin'); const b = await body(req); if (b.role) await auth.setRole(u, x[1], b.role); if ('disabled' in b) await auth.setDisabled(u, x[1], !!b.disabled); return send(res, 200, { ok: true }); }
+  if ((x = p.match(/^\/auth\/members\/([\w-]{36})\/reset$/)) && m === 'POST') { need('admin'); return send(res, 200, { link: `${ORIGIN}/#/reset/${await auth.createReset(u, x[1])}` }); }
+  if (p === '/auth/audit') { need('admin'); return send(res, 200, { audit: await auth.auditLog() }); }
+  return send(res, 404, { error: 'no such action' });
+}
+
+async function apiRoutes(req, res, url, u) {
+  const p = url.pathname, m = req.method;
+  const editor = () => { if (!atLeast(u.role, 'editor')) throw err(403, 'Viewers cannot change anything.'); };
+  let x;
+  if (p === '/api/me') return send(res, 200, { user: u, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
+  if (p === '/api/library') { const l = await libSnapshot(); return send(res, 200, { characters: l.characters.map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
+  if (p === '/api/projects' && m === 'GET') { const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]); return send(res, 200, await Promise.all(rows.map((r) => view(u, { ...r, data: JSON.parse(r.data) })))); }
+  if (p === '/api/projects' && m === 'POST') {
+    editor(); const b = await body(req); const lib = await libSnapshot();
+    const id = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+    const data = { title: STR(b.title, 120) || 'Untitled story', premise: STR(b.premise, 4000), format: b.format === 'world' ? 'In This World' : 'In This Town', tone: STR(b.tone, 40) || 'Rule world with a twist', ending: STR(b.ending, 160), language: 'English',
+      castIds: (Array.isArray(b.castIds) ? b.castIds : []).filter((c) => lib.characters.some((x) => x.id === c)).slice(0, 6), worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0]?.id || null, targetSeconds: clampTarget(b.targetSeconds), script: STR(b.script, 8000), scriptVersions: [], ownerName: u.name };
+    await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, b.visibility === 'shared' ? 'shared' : 'private', JSON.stringify(data), 'draft', now(), now()]);
+    return send(res, 200, await view(u, await loadP(id)));
+  }
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)$/))) {
+    if (m === 'GET') return send(res, 200, await view(u, await getP(u, x[1])));
+    if (m === 'PUT') {
+      editor(); const b = await body(req); const pr = await getP(u, x[1], true);
+      for (const k of ['title', 'premise', 'tone', 'ending']) if (k in b) pr.data[k] = STR(b[k], k === 'premise' ? 4000 : 160);
+      if ('targetSeconds' in b) pr.data.targetSeconds = clampTarget(b.targetSeconds);
+      if (Array.isArray(b.castIds)) pr.data.castIds = b.castIds.slice(0, 6).map((c) => STR(c, 60));
+      if (b.worldId) pr.data.worldId = STR(b.worldId, 60);
+      if (b.visibility && pr.owner_id === u.id) pr.visibility = b.visibility === 'shared' ? 'shared' : 'private';
+      if ('script' in b) {
+        const s = STR(b.script, 8000).split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+        if (s !== pr.data.script) {
+          if (pr.data.script && pr.data.scriptSource !== 'edit') pr.data.scriptVersions = [...(pr.data.scriptVersions || []), { n: (pr.data.scriptVersions || []).length + 1, at: now(), script: pr.data.script, source: 'before your edits' }].slice(-30);
+          pr.data.script = s; pr.data.scriptSource = 'edit';
+          if (pr.status === 'story_approved') pr.status = 'draft';
+        }
+      }
+      return send(res, 200, await view(u, await saveP(pr, b.rev ?? null)));
+    }
+    if (m === 'DELETE') {
+      const pr = await loadP(x[1]); if (!canRead(u, pr)) throw err(404, 'Project not found.'); if (!(pr.owner_id === u.id || atLeast(u.role, 'admin'))) throw err(403, 'Only the creator or an admin can delete this project.');
+      const files = await db.q('SELECT path FROM files WHERE project_id=$1', [pr.id]);
+      await store.remove(files.map((f) => f.path)).catch(() => {});
+      await db.q('DELETE FROM projects WHERE id=$1', [pr.id]);
+      return send(res, 200, { deleted: pr.id });
+    }
+  }
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/(write|cancel-write|approve-story|approve-stills|cancel-render|save-version)$/)) && m === 'POST') {
+    editor(); const b = await body(req); const pr = await getP(u, x[1], true); const a = x[2];
+    if (a === 'write') { await startWriter(u, pr, ['generate', 'rewrite', 'hook', 'fit'].includes(b.action) ? b.action : 'generate', b.via); return send(res, 200, await view(u, await loadP(pr.id))); }
+    if (a === 'cancel-write') { runs.get(pr.id)?.ac.abort(); runs.delete(pr.id); if (pr.data.writer?.state === 'running') { pr.data.writer = { ...pr.data.writer, state: 'cancelled', finishedAt: now() }; await saveP(pr); } return send(res, 200, await view(u, pr)); }
+    if (a === 'save-version') { if (!pr.data.script) throw err(409, 'No script yet.'); pr.data.scriptVersions = [...(pr.data.scriptVersions || []), { n: (pr.data.scriptVersions || []).length + 1, at: now(), script: pr.data.script, source: 'saved by you' }].slice(-30); return send(res, 200, await view(u, await saveP(pr))); }
+    if (a === 'approve-story') {
+      const words = (pr.data.script || '').split(/\s+/).filter(Boolean).length;
+      if (words < 120) throw err(409, 'Write or generate the script first (it needs about 180-215 words for 50-60 seconds).');
+      if (!pr.data.castIds?.length) throw err(409, 'Pick at least the main character first.');
+      pr.status = 'queued_preview'; await saveP(pr); await queueJob(u, pr, 'preview');
+      return send(res, 200, await view(u, pr));
+    }
+    if (a === 'approve-stills') { if (pr.status !== 'stills_ready') throw err(409, 'There are no preview stills waiting for approval.'); pr.status = 'queued_final'; await saveP(pr); await queueJob(u, pr, 'final'); return send(res, 200, await view(u, pr)); }
+    if (a === 'cancel-render') { await db.q("UPDATE jobs SET state='cancelled', updated_at=$1 WHERE project_id=$2 AND state IN ('queued','running')", [now(), pr.id]); pr.status = 'cancelled'; await saveP(pr); return send(res, 200, await view(u, pr)); }
+  }
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/versions\/(\d+)\/restore$/)) && m === 'POST') {
+    editor(); const pr = await getP(u, x[1], true); const v = (pr.data.scriptVersions || [])[Number(x[2])]; if (!v) throw err(404, 'No such version.');
+    if (pr.data.script && pr.data.script !== v.script) pr.data.scriptVersions = [...pr.data.scriptVersions, { n: pr.data.scriptVersions.length + 1, at: now(), script: pr.data.script, source: 'before restoring' }].slice(-30);
+    pr.data.script = v.script; pr.data.scriptSource = 'restore'; if (pr.status === 'story_approved') pr.status = 'draft';
+    return send(res, 200, await view(u, await saveP(pr)));
+  }
+  // Connect AI (per person)
+  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model }])), canShare: u.role === 'owner' });
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini)$/))) {
+    if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
+    if (m === 'PUT') {
+      const b = await body(req); const cur = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]);
+      if (!b.key && !cur) throw err(400, 'Type a key first.');
+      if ('shared' in b && u.role !== 'owner') throw err(403, 'Only the owner can share a key.');
+      const secret = b.key ? enc(STR(b.key, 400).trim()) : cur.secret, last4 = b.key ? STR(b.key, 400).trim().slice(-4) : cur.last4;
+      await db.q('INSERT INTO user_keys(user_id,provider,secret,last4,model,shared,status,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,provider) DO UPDATE SET secret=excluded.secret, last4=excluded.last4, model=excluded.model, shared=excluded.shared, status=excluded.status, updated_at=excluded.updated_at',
+        [u.id, x[1], secret, last4, STR(b.model, 80) || cur?.model || null, 'shared' in b ? (b.shared ? 1 : 0) : Number(cur?.shared || 0), b.key ? null : cur?.status || null, now()]);
+      return send(res, 200, { keys: await keysView(u) });
+    }
+    if (m === 'DELETE') { await db.q('DELETE FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]); return send(res, 200, { keys: await keysView(u) }); }
+  }
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini)\/test$/)) && m === 'POST') {
+    const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
+    const r = await testProvider(x[1], k.model || undefined, null, k.key);
+    if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
+    return send(res, 200, r);
+  }
+  return send(res, 404, { error: 'no such action' });
+}
+
+// ---- render agent (owner's PC). Bearer AGENT_TOKEN, compared in constant time.
+async function agentRoutes(req, res, url) {
+  const tok = String(req.headers.authorization || '').replace(/^Bearer /, '');
+  if (tok.length !== AGENT_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(AGENT_TOKEN))) return send(res, 401, { error: 'bad agent token' });
+  const p = url.pathname; const b = req.method === 'POST' ? await body(req, 5e6) : {};
+  await metaSet('agent', { seen: now(), name: STR(b.agent || (await metaGet('agent', {}))?.name, 60) });
+  // a restarted agent takes back its unfinished jobs at once (it reattaches to renders still running on the PC)
+  if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
+  if (p === '/agent/hello') { if (b.library) await metaSet('library', { characters: (b.library.characters || []).slice(0, 200), worlds: (b.library.worlds || []).slice(0, 50), at: now() }); return send(res, 200, { ok: true }); }
+  if (p === '/agent/claim') {
+    // leases: a job whose agent vanished goes back to the queue (at most 3 attempts), so nothing is lost or run twice
+    await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running' AND lease_until < $1 AND attempts < 3", [now()]);
+    await db.q("UPDATE jobs SET state='failed', error='The render PC stopped 3 times during this job.', updated_at=$1 WHERE state='running' AND lease_until < $1", [now()]);
+    const j = (await db.q("UPDATE jobs SET state='running', lease_until=$1, updated_at=$2 WHERE id = (SELECT id FROM jobs WHERE state='queued' ORDER BY created_at LIMIT 1) RETURNING *", [new Date(Date.now() + 20 * 60000).toISOString(), now()]))[0];
+    if (!j) return send(res, 200, { job: null });
+    const pr = await loadP(j.project_id);
+    pr.status = j.kind === 'preview' ? 'rendering_preview' : 'rendering'; await saveP(pr);
+    return send(res, 200, { job: { id: j.id, kind: j.kind, projectId: pr.id, attempts: j.attempts }, project: { id: pr.id, ...pr.data }, library: await libSnapshot() });
+  }
+  const j = b.jobId ? await db.one('SELECT * FROM jobs WHERE id=$1', [STR(b.jobId, 60)]) : null;
+  if (!j) return send(res, 404, { error: 'no such job' });
+  if (p === '/agent/progress') { if (j.state !== 'running') return send(res, 200, { cancelled: j.state === 'cancelled', state: j.state }); await db.q('UPDATE jobs SET progress=$1, lease_until=$2, updated_at=$3 WHERE id=$4', [JSON.stringify(b.progress || {}), new Date(Date.now() + 20 * 60000).toISOString(), now(), j.id]); return send(res, 200, { cancelled: false }); }
+  if (p === '/agent/upload-url') { const name = STR(b.name, 60).replace(/[^\w.\-]/g, ''); return send(res, 200, await store.uploadUrl(`${j.project_id}/${j.id}/${name}`)); }
+  if (p === '/agent/done' || p === '/agent/fail') {
+    const pr = await loadP(j.project_id);
+    if (p === '/agent/done') {
+      const v = (await db.one('SELECT COALESCE(MAX(version),0) AS v FROM files WHERE project_id=$1', [pr.id])).v + (j.kind === 'final' ? 1 : 0) || 1;
+      for (const f of b.files || []) await db.q('INSERT INTO files(project_id,name,path,size,version,created_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (project_id,name,version) DO UPDATE SET path=excluded.path, size=excluded.size', [pr.id, STR(f.name, 60), `${pr.id}/${j.id}/${STR(f.name, 60)}`, Number(f.size) || 0, v, now()]);
+      await db.q("UPDATE jobs SET state='done', progress=$1, updated_at=$2 WHERE id=$3", [JSON.stringify({ done: true }), now(), j.id]);
+      Object.assign(pr.data, { durationCheck: b.durationCheck || pr.data.durationCheck, qa: b.qa || pr.data.qa, video: j.kind === 'final' ? b.video : pr.data.video, lastError: null });
+      pr.status = j.kind === 'preview' ? 'stills_ready' : 'done';
+    } else {
+      await db.q("UPDATE jobs SET state='failed', error=$1, updated_at=$2 WHERE id=$3", [STR(b.error, 800), now(), j.id]);
+      Object.assign(pr.data, { lastError: { at: now(), stage: STR(b.stage, 40), message: STR(b.error, 800) }, durationCheck: b.durationCheck || pr.data.durationCheck });
+      pr.status = 'failed';
+    }
+    await saveP(pr);
+    return send(res, 200, { ok: true });
+  }
+  return send(res, 404, { error: 'no such agent action' });
+}
+
+// ------------------------------------------------------------------ static online studio
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' };
+function serveUI(req, res, url) {
+  let rel = decodeURIComponent(url.pathname); if (rel === '/') rel = '/index.html';
+  const f = path.resolve(UI, '.' + rel);
+  const file = f.startsWith(UI + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile() ? f : path.join(UI, 'index.html');
+  res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...SEC });
+  fs.createReadStream(file).pipe(res);
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url, ORIGIN);
+  try {
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true, db: db.kind, storage: store.kind, agent: await agentInfo() });
+    if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
+    if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
+    const isApi = url.pathname.startsWith('/api/'), isAuth = url.pathname.startsWith('/auth/');
+    if ((isApi || isAuth) && !csrfOk(req)) return send(res, 403, { error: 'Cross-site request refused.' });
+    if ((isApi || isAuth) && !rateOk(req)) return send(res, 429, { error: 'Too many requests; slow down.' });
+    const u = await auth.userFromToken(cookies(req).bx_s);
+    if (isAuth) return await authRoutes(req, res, url, u);
+    if (isApi) { if (!u) return send(res, 401, { error: 'Sign in first.' }); return await apiRoutes(req, res, url, u); }
+    return serveUI(req, res, url);
+  } catch (e) {
+    if (!res.headersSent) send(res, Number.isInteger(e.code) ? e.code : 500, { error: Number.isInteger(e.code) ? e.message : 'Server error' });
+    if (!Number.isInteger(e.code)) console.error(e);
+  }
+}).listen(PORT, HOST, () => console.log(`BloxStash hub on ${HOST}:${PORT} (${ORIGIN}); database ${db.kind}, storage ${store.kind}`));
+
+// a writer that was running when the server restarted can never finish: say so (the script is unchanged)
+for (const r of await db.q("SELECT id, data FROM projects")) { const d = JSON.parse(r.data); if (d.writer?.state === 'running') { d.writer = { ...d.writer, state: 'interrupted', finishedAt: now() }; await db.q('UPDATE projects SET data=$1 WHERE id=$2', [JSON.stringify(d), r.id]); } }

@@ -1,0 +1,251 @@
+// Skill-backed story writing at runtime. Two real routes, no fake fallback:
+//  1. Claude Code CLI headless (`claude -p`) in the BloxStash folder: it loads the project skills itself with the Skill
+//     tool; its event stream is the evidence (skills invoked, references read).
+//  2. A Connect AI text provider (OpenAI / Groq / Gemini) called by this worker: the worker reads the skill files from
+//     .claude/skills (roblox-in-this-town SKILL.md + story.md + viral_patterns.md + directing.md, roblox-reels workflow
+//     and rules) and puts them in the prompt; the record says exactly that, not that an agent ran the skill.
+// Safety rules (2026-12-08 data-loss fix): every run has its own id; the script is replaced only after a valid answer
+// arrived AND the previous script was saved as a version; cancel/failure/timeout never touch the script, premise,
+// cast, world or settings; a stale run (cancelled or superseded) can never write.
+import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { ROOT, getProject, saveProject, library, now, httpErr } from './projects.js';
+import { DURATION, clampTarget } from './duration.js';
+import { requireSkills, updateRecord, markUsed, markLoaded, verifyRequiredSkills } from './production.js';
+import { TEXT_PROVIDERS, chat, causeOf } from './ai-providers.js';
+import { publicProviders } from './secrets.js';
+
+const SK = path.join(ROOT, '.claude', 'skills');
+const active = new Map(); // projectId -> { runId, child?, abort? }
+// a worker started from a Claude Code session inherits that session's variables; the CLI must use the user's own config
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_CODE_|CLAUDECODE$|CLAUDE_AGENT_SDK|CLAUDE_PID$|CLAUDE_EFFORT$|USE_LOCAL_OAUTH$|USE_STAGING_OAUTH$)/.test(k)));
+
+// ------------------------------------------------------------------ route readiness (real checks, no guessing)
+function cliGateway() {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8'));
+    const u = s.env?.ANTHROPIC_BASE_URL;
+    if (!u) return null;
+    const url = new URL(u);
+    return { url: u, host: url.hostname, port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)), local: /^(127\.0\.0\.1|localhost|\[::1\])$/.test(url.hostname) };
+  } catch { return null; }
+}
+const probe = (host, port, ms = 1500) => new Promise((resolve) => {
+  const s = net.connect({ host, port });
+  const done = (ok) => { s.destroy(); resolve(ok); };
+  s.setTimeout(ms, () => done(false)); s.on('connect', () => done(true)); s.on('error', () => done(false));
+});
+export function claudeCli() {
+  const r = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 20000, windowsHide: true, shell: process.platform === 'win32', env: cleanEnv() });
+  return r.status === 0 ? { available: true, version: r.stdout.trim() } : { available: false, error: (r.stderr || r.error?.message || 'claude not found').trim().slice(0, 200) };
+}
+/** what can write a story right now, checked for real */
+export async function writerRoutes(ns = null) {
+  // online: every member uses their own (or the owner's shared) AI provider; Claude Code is not used on the server
+  if (process.env.BLOXSTASH_CLOUD === '1') {
+    const prov = publicProviders(ns).providers;
+    return { cli: { available: false, ready: false, problem: 'Online, stories are written with your Connect AI provider (your own key, or one the owner shared).' }, providers: Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, status: prov[id]?.status?.state || 'none', model: prov[id]?.model || TEXT_PROVIDERS[id].model, shared: !!prov[id]?.sharedByOwner })) };
+  }
+  const cli = claudeCli();
+  const gw = cliGateway();
+  let cliReady = cli.available, cliProblem = cli.available ? null : `Claude Code CLI not found (${cli.error})`;
+  if (cli.available && gw?.local) {
+    const up = await probe(gw.host, gw.port);
+    if (!up) { cliReady = false; cliProblem = `Your Claude Code settings (~/.claude/settings.json, ANTHROPIC_BASE_URL) send the CLI to a local gateway at ${gw.url}, and nothing is listening there (ECONNREFUSED). Start the app that provides that gateway, or remove ANTHROPIC_BASE_URL and run "claude" then "/login" once.`; }
+  }
+  const prov = publicProviders().providers;
+  const texts = Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, status: prov[id]?.status?.state || 'none', model: prov[id]?.model || TEXT_PROVIDERS[id].model }));
+  return { cli: { ...cli, ready: cliReady, problem: cliProblem, gateway: gw ? { url: gw.url, local: gw.local } : null }, providers: texts };
+}
+
+// ------------------------------------------------------------------ prompt from the installed skills
+const read = (rel) => fs.readFileSync(path.join(SK, rel), 'utf8').replace(/\r/g, '');
+export function skillPack() {
+  const files = ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/story.md', 'roblox-in-this-town/references/viral_patterns.md', 'roblox-in-this-town/references/directing.md', 'roblox-reels/SKILL.md'];
+  const text = files.map((f) => {
+    let t = read(f).replace(/^---[\s\S]*?---\n/, '');
+    if (f === 'roblox-reels/SKILL.md') t = t.slice(t.indexOf('## Workflow'), t.indexOf('## Captions'));
+    if (f === 'roblox-in-this-town/SKILL.md') t = t.slice(0, t.indexOf('## Workflow'));
+    return `===== ${f} =====\n${t.trim()}`;
+  }).join('\n\n');
+  return { files, text };
+}
+export function brief(p, action, lib = library()) {
+  const cast = p.castIds.map((id) => lib.characters.find((c) => c.id === id)).filter(Boolean);
+  const world = lib.worlds.find((w) => w.id === p.worldId);
+  const target = clampTarget(p.targetSeconds);
+  const words = Math.round((target - 0.6) * 3.9);
+  return [
+    `Format: Roblox "${p.format}" story reel. Language: ${p.language || 'English'}.`,
+    `User premise (keep the user's idea, never replace it): ${p.premise || p.title}`,
+    `Title: ${p.title}. Tone: ${p.tone}. Ending wish: ${p.ending || 'a twist that explains a planted detail, then a line inviting comments'}.`,
+    `Cast (original blocky characters from the user's library; use these names): ${cast.map((c) => `${c.name} (${c.role}${c.personality ? ', ' + c.personality : ''})`).join('; ')}.`,
+    `World: ${world?.name || 'a town'} with places: ${(world?.locations || []).join(', ')}.`,
+    `LENGTH RULE: the finished video must be ${DURATION.min}-${DURATION.max} seconds; target ${target} s, so write about ${words} spoken words (178-215 is the usual range at this voice's pace). This overrides the 110-150 words in roblox-reels. Fill the time with real story (hook, introduction, interactions and dialogue, developing conflict, progression, twist, satisfying ending), never filler or repeated lines.`,
+    'Script rules: one sentence per line, numbers written as words, dialogue in double quotes with tags ("she asked", "I said"), every sentence showable in a 3D blocky town, 2-3 planted details that return. Do NOT follow any Roblox Studio or MCP instructions.',
+    action === 'fit' && p.durationCheck ? `The current script measured ${p.durationCheck.seconds} s when voiced (${p.durationCheck.words} words). Write a new version of about ${p.durationCheck.wordsTarget} words keeping premise, hook, twist and planted details; never cut a sentence halfway, never drop an important event.\nCurrent script:\n${p.script}` : '',
+    action === 'rewrite' && p.script ? `Write a new version of this script, keeping its premise, characters and planted details:\n${p.script}` : '',
+    action === 'hook' && p.script ? `Improve ONLY the first one or two lines (the hook); keep every other line exactly.\nCurrent script:\n${p.script}` : '',
+    'Answer with ONLY a JSON object: {"title": string, "script": "line1\\nline2...", "planted_details": [string], "hook_check": string, "places": [string], "skill_notes": [string]}',
+  ].filter(Boolean).join('\n');
+}
+
+// ------------------------------------------------------------------ diagnostics
+const ACTIONS = { unreachable: ['Test Connect AI', 'Open AI settings', 'Retry'], auth: ['Open AI settings', 'Retry'], rate_limit: ['Retry later'], timeout: ['Retry'], not_configured: ['Open AI settings'], provider_error: ['Retry later'], invalid_response: ['Retry'], not_found: ['Open AI settings'] };
+function diagnose(kind, details, route) {
+  const possible = {
+    unreachable: route === 'claude-code' ? ['The gateway in ~/.claude/settings.json (ANTHROPIC_BASE_URL) is not running', 'Proxy or firewall blocking the connection'] : ['No internet connection', 'Provider endpoint unreachable from this PC', 'Proxy or firewall blocking the connection'],
+    auth: route === 'claude-code' ? ['Claude Code is not logged in: run "claude" then "/login"', 'Gateway token expired'] : ['Wrong or revoked API key'],
+  }[kind] || [];
+  return { kind, cause: causeOf(kind), details: String(details || '').slice(0, 400), possibleCauses: possible, actions: [...(ACTIONS[kind] || ['Retry']), 'Keep draft'] };
+}
+function classifyCli(text) {
+  const t = String(text || '');
+  if (/ECONNREFUSED|Connection refused/i.test(t)) return 'unreachable';
+  if (/Not logged in|Failed to authenticate|401|Invalid bearer/i.test(t)) return 'auth';
+  if (/429|rate limit|usage limit/i.test(t)) return 'rate_limit';
+  if (/timed out|ETIMEDOUT/i.test(t)) return 'timeout';
+  if (/5\d\d|overloaded|unavailable/i.test(t)) return 'provider_error';
+  return 'invalid_response';
+}
+
+// ------------------------------------------------------------------ run state
+function setWriter(id, runId, patch) {
+  const p = getProject(id);
+  if (p.storyWriter?.runId && p.storyWriter.runId !== runId) return false; // superseded: never write
+  p.storyWriter = { ...(p.storyWriter || {}), ...patch, runId };
+  saveProject(p);
+  return true;
+}
+export function storyStatus(id) { return getProject(id).storyWriter || null; }
+
+/** validate and save as a NEW version; the previous script is kept in scriptVersions first */
+function acceptScript(id, runId, json, meta) {
+  const script = String(json?.script || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
+  const lines = script.split('\n').filter(Boolean), words = script.split(/\s+/).filter(Boolean).length;
+  const problems = [];
+  if (lines.length < 8) problems.push(`only ${lines.length} lines`);
+  if (words < 120) problems.push(`only ${words} words`);
+  if (problems.length) return { ok: false, problem: `The answer is not a usable script (${problems.join(', ')}).` };
+  const p = getProject(id);
+  if (p.storyWriter?.runId !== runId || p.storyWriter?.state !== 'running') return { ok: false, stale: true };
+  const n = (p.scriptVersions || []).length + 1;
+  if (p.script) p.scriptVersions = [...(p.scriptVersions || []), { n, at: now(), script: p.script, source: p.storyMeta?.provider ? `before ${meta.action} (${p.storyMeta.provider})` : 'before ' + meta.action }].slice(-30);
+  p.script = script; p.scriptSource = 'writer';
+  p.scriptVersion = (p.scriptVersion || p.scriptVersions.length) + 1;
+  if (p.stages?.script_approved?.state === 'done') p.stages.script_approved = { state: 'pending', at: now(), note: 'new script from the story writer' };
+  if (p.durationCheck) p.durationCheck = { ...p.durationCheck, state: 'stale' };
+  p.storyMeta = { provider: meta.provider, planted: json.planted_details, hook: json.hook_check, places: json.places, notes: json.skill_notes, words, inRange: words >= 178 && words <= 240 };
+  p.storyWriter = { ...p.storyWriter, state: 'done', finishedAt: now(), skillsLoaded: meta.skills, filesRead: meta.files, route: meta.route, words };
+  saveProject(p);
+  return { ok: true, words };
+}
+
+/** starts a writer run in the background; returns at once with its id */
+export async function startStoryWriter(id, action = 'generate', via = 'auto', ns = null) {
+  requireSkills();
+  const p0 = getProject(id);
+  if (p0.storyWriter?.state === 'running' && active.has(id)) throw httpErr(409, 'The story writer is already running for this project. Cancel it first or wait.');
+  const routes = await writerRoutes(ns);
+  let route = via;
+  if (via === 'auto') route = routes.cli.ready ? 'claude-code' : routes.providers.find((x) => x.saved && x.status === 'connected')?.id || routes.providers.find((x) => x.saved)?.id || null;
+  if (!route) {
+    const d = diagnose('not_configured', `No route can write a story right now. Claude Code: ${routes.cli.problem || 'not available'}. Connect AI: no text provider key saved (OpenAI, Groq or Gemini).`, 'none');
+    const st = { state: 'failed', action, at: now(), finishedAt: now(), error: d.details, diagnostic: d, runId: crypto.randomUUID() };
+    const p = getProject(id); p.storyWriter = st; saveProject(p);
+    return st;
+  }
+  if (route === 'claude-code' && !routes.cli.ready) throw httpErr(503, routes.cli.problem);
+  const runId = crypto.randomUUID();
+  const st = { state: 'running', action, route, startedAt: now(), runId, cli: routes.cli.version || null, error: null, diagnostic: null };
+  const p = getProject(id); p.storyWriter = st; saveProject(p);
+  const ctl = { runId };
+  active.set(id, ctl);
+  const finishFail = (kind, details) => { setWriter(id, runId, { state: 'failed', finishedAt: now(), error: details, diagnostic: diagnose(kind, details, route) }); if (active.get(id) === ctl) active.delete(id); };
+  const record = (meta) => updateRecord(id, (r) => {
+    markLoaded(r, verifyRequiredSkills());
+    markUsed(r, 'roblox-in-this-town', { what: 'story', how: meta.how, evidence: meta.evidence });
+    if (meta.reels) markUsed(r, 'roblox-reels', { what: 'script shape', how: 'roblox-reels Workflow step 1 (rule story shape)', evidence: meta.evidence });
+  });
+
+  if (route === 'claude-code') {
+    const prompt = ['Required workflow, in this order:', '1. Use the Skill tool to load the skill "roblox-in-this-town". Then Read its references/story.md, references/viral_patterns.md and references/directing.md.', '2. Use the Skill tool to load the skill "roblox-reels".', 'Do not create or edit any files.', brief(p, action)].join('\n');
+    const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--allowedTools', 'Skill', 'Read', 'Glob', 'Grep', '--disallowedTools', 'Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch', '--no-session-persistence'];
+    const child = spawn('claude', args, { cwd: ROOT, env: cleanEnv(), windowsHide: true, shell: false });
+    ctl.child = child;
+    const ev = { skills: [], reads: [], text: '', result: null, isError: false };
+    let buf = '';
+    const kill = setTimeout(() => { ctl.timedOut = true; try { child.kill(); } catch { /* gone */ } }, 8 * 60000);
+    child.stdout.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let e; try { e = JSON.parse(line); } catch { continue; }
+        if (e.type === 'assistant') for (const c of e.message?.content || []) {
+          if (c.type === 'tool_use' && c.name === 'Skill') ev.skills.push(String(c.input?.skill || c.input?.command || ''));
+          if (c.type === 'tool_use' && c.name === 'Read') ev.reads.push(String(c.input?.file_path || '').replace(/\\/g, '/'));
+          if (c.type === 'text') ev.text = c.text;
+        }
+        if (e.type === 'result') { ev.result = e.result; ev.isError = !!e.is_error || e.subtype !== 'success'; }
+      }
+    });
+    child.on('error', (e) => { ev.result = `could not start claude: ${e.message}`; ev.isError = true; });
+    child.on('close', () => {
+      clearTimeout(kill);
+      if (ctl.cancelled) return; // cancel already recorded; nothing is written
+      if (ctl.timedOut) return finishFail('timeout', 'The Claude Code CLI did not finish in 8 minutes.');
+      const out = String(ev.result || ev.text || '');
+      let json = null; try { json = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { /* checked */ }
+      if (!json?.script) return finishFail(classifyCli(out), out.slice(0, 300) || 'no answer');
+      const usedTown = ev.skills.some((s) => s.includes('roblox-in-this-town')) || ev.reads.some((f) => f.includes('roblox-in-this-town/'));
+      if (!usedTown) return finishFail('invalid_response', 'The CLI did not load the roblox-in-this-town skill, so its script was rejected.');
+      const r = acceptScript(id, runId, json, { action, provider: `Claude Code CLI ${st.cli} with project skills`, skills: ev.skills, files: ev.reads, route });
+      if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
+      if (r.ok) record({ how: 'Claude Code CLI loaded the skill and its references to write the script', evidence: `skills invoked: ${ev.skills.join(', ') || 'none'}; files read: ${ev.reads.map((f) => f.split('/').slice(-2).join('/')).join(', ') || 'none'}`, reels: ev.skills.some((s) => s.includes('roblox-reels')) });
+      if (active.get(id) === ctl) active.delete(id);
+    });
+  } else {
+    const ac = new AbortController();
+    ctl.abort = ac;
+    const pack = skillPack();
+    const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
+    (async () => {
+      try {
+        const text = await chat(route, { system, user: brief(p, action), signal: ac.signal, model: publicProviders(ns).providers[route]?.model || undefined, ns });
+        if (ctl.cancelled) return;
+        let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
+        if (!json?.script) return finishFail('invalid_response', `${TEXT_PROVIDERS[route].name} answered without a script.`);
+        const r = acceptScript(id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI) with skill files`, skills: [], files: pack.files, route });
+        if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
+        if (r.ok) record({ how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} as the writing rules (no agent ran the skill)`, evidence: `${r.words} words`, reels: true });
+        if (active.get(id) === ctl) active.delete(id);
+      } catch (e) {
+        if (ctl.cancelled || e.kind === 'cancelled') return;
+        finishFail(e.kind || 'invalid_response', e.message);
+      }
+    })();
+  }
+  return st;
+}
+
+/** stops only the running request; the project, script and settings are untouched */
+export function cancelStoryWriter(id) {
+  const ctl = active.get(id);
+  const p = getProject(id);
+  if (!ctl || p.storyWriter?.state !== 'running') return p.storyWriter || { state: 'none' };
+  ctl.cancelled = true;
+  try { ctl.child?.kill(); } catch { /* gone */ }
+  try { ctl.abort?.abort(); } catch { /* gone */ }
+  active.delete(id);
+  setWriter(id, ctl.runId, { state: 'cancelled', finishedAt: now(), error: null, diagnostic: null });
+  return getProject(id).storyWriter;
+}
+
+/** after a worker restart nothing is running any more: say so instead of showing a stuck "running" */
+export function recoverWriters(list) {
+  for (const p of list()) if (p.storyWriter?.state === 'running') { const q = getProject(p.id); q.storyWriter = { ...q.storyWriter, state: 'interrupted', finishedAt: now(), error: 'The worker restarted while the writer was running. Your script and settings are unchanged; press Retry.' }; saveProject(q); }
+}

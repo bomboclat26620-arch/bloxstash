@@ -1,0 +1,37 @@
+# dependencies and builds
+node_modules/
+video-engine/node_modules/
+video-engine/.venv/
+dist/
+exports/
+.cache/
+renders/
+*.log
+
+# secrets: never commit (API keys, tokens, encryption keys, accounts)
+.env
+.env.*
+!.env.example
+video-engine/.worker-token
+video-engine/secrets.json
+video-engine/.secrets-key
+video-engine/hub/
+video-engine/cloud/
+*.key
+*.pem
+
+# your local data (projects, videos, library, settings) stays on your PC
+video-engine/projects/
+video-engine/style-test/
+video-engine/autopost/
+video-engine/downloads.json
+video-engine/download-settings.json
+video-engine/agent-projects.json
+video-engine/library.json
+video-engine/style.json
+video-engine/character-style.json
+video-engine/engine-settings.json
+video-engine/skills-state.json
+
+# backups made when skills were reinstalled
+.claude/skills-backup/

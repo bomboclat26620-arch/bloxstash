@@ -1,0 +1,65 @@
+# BloxStash
+
+Vite app on http://127.0.0.1:5177 (`npm run dev`) plus the local video worker on 127.0.0.1:5200 (`npm run worker`).
+Video engine docs: `video-engine/README.md`. Skill installation report: `docs/skills-report.md`.
+
+# MANDATORY BLOXSTASH VIDEO PRODUCTION SKILLS
+
+Whenever a video-generation, video-remaking, story-to-video, or Roblox cinematic production request is received,
+you MUST load and use all applicable installed skills:
+
+1. `roblox-reels`: mandatory primary production skill (`.claude/skills/roblox-reels/`).
+2. `roblox-in-this-town`: mandatory story and directing skill (`.claude/skills/roblox-in-this-town/`).
+3. `captions`: mandatory caption production skill (`.claude/skills/captions/`).
+
+Invoke them with the Skill tool by these exact names (they are project skills, discovered by Claude Code in this
+folder). Then read the references the step needs (roblox-in-this-town: `references/story.md`, `viral_patterns.md`,
+`directing.md`, `camera_and_shots.md`, `characters_and_faces.md`, `world_and_light.md`, `troubleshooting.md`;
+roblox-reels: `references/direction.md`).
+
+- Do not assume a skill was used because its folder exists. Do not skip loading because a request looks simple.
+- Do not skip captions because the narration is short. Do not skip the story skill because the user supplied a story.
+- When a new video project starts, record which skills were loaded and which production scripts ran
+  (the worker writes `video-engine/projects/<id>/out/production-record.json` from actual execution; never fill it by hand).
+- **Never use Roblox Studio or Roblox Studio MCP.** roblox-in-this-town contains a Studio/MCP workflow: use its story,
+  directing, shot, character, world, lighting and troubleshooting knowledge only, translated to the three.js engine.
+- Never switch to another video generator (image generators, slideshows, zoomed stills, 2D pipelines, AI video services).
+  If the engine fails: stop, keep the project, keep the logs, name the failing stage, allow a safe retry.
+
+## PERMANENT SKILL ROUTING
+
+| Production task | Required skill |
+|---|---|
+| Story and video planning | roblox-in-this-town |
+| Main 3D video production | roblox-reels |
+| Character and world direction | roblox-in-this-town + roblox-reels |
+| Shot planning | roblox-in-this-town + roblox-reels |
+| 3D animation | roblox-reels |
+| Voice and word timing | roblox-reels |
+| Sound mixing | roblox-reels |
+| Captions | captions |
+| Final rendering | roblox-reels |
+| Video quality check | roblox-reels |
+| Final export | roblox-reels + captions |
+
+Do not create a second video-generation architecture.
+
+## How the runtime uses the skills (one engine)
+- Every entry point (Create, Video Maker, Remake, Radar "create my version", Feed "create similar") calls the worker:
+  `POST /api/engine/produce` or `POST /api/video-projects` (`local-worker/server.js` -> `newProduction`).
+  The old in-browser studio (`src/studio/`) no longer makes videos.
+- `local-worker/production.js` (RobloxReelsProductionEngine): `requireSkills()` checks the three skills on disk before
+  any project or job; `engineSettings()` holds the persistent settings; the production record.
+- `local-worker/story-writer.js`: story writing runs the Claude Code CLI headless (`claude -p`) in this folder with
+  the Skill and Read tools; the CLI's event stream is the evidence of which skills and references were loaded. A script
+  without roblox-in-this-town evidence is rejected.
+- `local-worker/pipeline.js`: the roblox-reels `scripts/build.sh` chain as worker steps
+  (voice -> words -> plan -> stills -> sound -> frames -> encode -> captions -> QA -> Download Center).
+  `captions.py` and `short_qa.py` run unchanged from `.claude/skills/roblox-reels/scripts/`; tts, words, mix and sheet
+  run as Windows-safe project versions in `local-worker/py/` (see the README for each difference).
+- Template: `video-engine/templates/bloxstash-town/` (hat-town's machinery; visual preset Classic Roblox Story Cinematic).
+
+## Permanent production settings
+Engine roblox-reels · story skill roblox-in-this-town · caption skill captions · Roblox Studio disabled ·
+style Classic Roblox Story Cinematic · 50-60 s (default 55) · 30 fps · 9:16 · 1080x1920 default ·
+Remotion + three.js + FFmpeg. Enforced in the worker (`duration.js`, `style.js`, `production.js`), not only in the UI.

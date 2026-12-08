@@ -1,0 +1,26 @@
+{
+  "name": "bloxstash",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5177",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5178",
+    "worker": "node local-worker/server.js",
+    "hub": "node server/hub.mjs",
+    "agent": "node local-worker/agent.js",
+    "render-pc": "node local-worker/render-pc.js"
+  },
+  "dependencies": {
+    "mp4-muxer": "^5.2.2",
+    "three": "^0.170.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "vite": "^5.4.10"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

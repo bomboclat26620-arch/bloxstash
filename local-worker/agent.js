@@ -1,0 +1,115 @@
+// BloxStash render agent: runs on your PC next to the video worker (npm run worker + npm run agent).
+// Outbound only (no ports opened): it polls the online hub for queued videos, mirrors each one into a normal local
+// Video Maker project, runs the real roblox-reels pipeline through the worker (voice, word timing, shot plan, stills,
+// 3D render, captions skill, QA, 50-60 s rule), and uploads the stills sheet or the finished files to storage.
+// Config in .env.local:  HUB_URL=https://<your-app>.onrender.com   AGENT_TOKEN=<from the Render dashboard>
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { ROOT, ENGINE, projectDir, readJSON, writeJSON } from './projects.js';
+import { envKey } from './pipeline.js';
+
+const HUB = (envKey('HUB_URL') || 'http://127.0.0.1:8095').replace(/\/$/, '');
+const TOKEN = envKey('AGENT_TOKEN') || (fs.existsSync(path.join(ENGINE, 'hub', '.agent-token')) ? fs.readFileSync(path.join(ENGINE, 'hub', '.agent-token'), 'utf8').trim() : '');
+const WORKER = Number(process.env.WORKER_PORT || 5200);
+const MAP = path.join(ENGINE, 'agent-projects.json'); // hub project id -> local project id
+const NAME = os.hostname();
+if (!TOKEN) { console.error('AGENT_TOKEN missing: add it to .env.local (copy it from your Render dashboard).'); process.exit(1); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const log = (...a) => console.log(new Date().toLocaleTimeString(), ...a);
+
+async function hub(p, body = {}) {
+  const r = await fetch(HUB + p, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, agent: NAME }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`hub ${p}: ${r.status} ${d.error || ''}`);
+  return d;
+}
+function worker(method, p, body) {
+  const token = fs.readFileSync(path.join(ENGINE, '.worker-token'), 'utf8').trim();
+  return new Promise((resolve, reject) => {
+    const data = body ? Buffer.from(JSON.stringify(body)) : null;
+    const rq = http.request({ host: '127.0.0.1', port: WORKER, path: p, method, headers: { host: `127.0.0.1:${WORKER}`, 'x-worker-token': token, 'content-type': 'application/json', ...(data ? { 'content-length': data.length } : {}) } }, (res) => {
+      let s = ''; res.on('data', (c) => { s += c; }); res.on('end', () => { let j = null; try { j = JSON.parse(s); } catch { /* text */ } if (res.statusCode >= 400) reject(new Error((j && j.error) || `worker ${res.statusCode}`)); else resolve(j); });
+    });
+    rq.on('error', () => reject(new Error('The video worker is not running on this PC (npm run worker).')));
+    if (data) rq.write(data);
+    rq.end();
+  });
+}
+async function upload(jobId, name, file, type) {
+  const { url, method } = await hub('/agent/upload-url', { jobId, name });
+  const buf = fs.readFileSync(file);
+  const r = await fetch(url, { method, headers: { 'Content-Type': type, 'x-upsert': 'true', 'cache-control': 'max-age=3600' }, body: buf });
+  if (!r.ok) throw new Error(`upload ${name}: ${r.status} ${(await r.text()).slice(0, 160)}`);
+  return { name, size: buf.length };
+}
+
+/** wait for a worker job, keep the hub lease alive, stop if the person cancelled */
+async function follow(jobId, localJobId) {
+  for (;;) {
+    await sleep(8000);
+    const j = await worker('GET', `/api/video-jobs/${localJobId}`);
+    const r = await hub('/agent/progress', { jobId, progress: { step: j.step, done: j.progress?.done, total: j.progress?.total, frames: j.frames, state: j.state } }).catch(() => ({}));
+    if (r.cancelled) { await worker('POST', `/api/video-jobs/${localJobId}/cancel`).catch(() => {}); return { cancelled: true }; }
+    if (['done', 'failed', 'cancelled', 'paused', 'interrupted'].includes(j.state)) return j;
+  }
+}
+
+async function runJob({ job, project, library }) {
+  const map = readJSON(MAP, {});
+  let localId = map[project.id];
+  if (!localId || !fs.existsSync(projectDir(localId))) {
+    const np = await worker('POST', '/api/video-projects', { title: project.title, premise: project.premise, format: project.format === 'In This World' ? 'world' : 'town', castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, source: 'online' });
+    localId = np.id; map[project.id] = localId; writeJSON(MAP, map);
+  }
+  log(`${job.kind} for "${project.title}" (local project ${localId})`);
+  // crash recovery: if this PC is still rendering (or was interrupted) for this project, follow or resume that job
+  const cur = (await worker('GET', `/api/video-projects/${localId}`)).job;
+  const kindSteps = job.kind === 'preview' ? 'stills' : 'qa';
+  const adopt = cur && cur.steps?.includes(kindSteps) && (['queued', 'running', 'interrupted', 'paused'].includes(cur.state) || (cur.state === 'done' && job.attempts > 0)) ? cur : null; // a retried job whose render already finished is uploaded, not rendered again
+  if (adopt && ['interrupted', 'paused'].includes(adopt.state)) await worker('POST', `/api/video-jobs/${adopt.id}/resume`);
+  if (adopt) log(`reattaching to local job ${adopt.id} (${adopt.state})`);
+  const fail = async (stage, message) => { const p = readJSON(path.join(projectDir(localId), 'project.json'), {}); await hub('/agent/fail', { jobId: job.id, stage, error: message, durationCheck: p.durationCheck }); log('failed:', message); };
+  try {
+    if (job.kind === 'preview') {
+      if (!adopt) await worker('PUT', `/api/video-projects/${localId}`, { title: project.title, premise: project.premise, castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, script: project.script });
+      if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'script' });
+      const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'preview' });
+      const j = await follow(job.id, lj.id);
+      if (j.cancelled) return log('cancelled by the user');
+      if (j.state !== 'done') return fail(j.step || 'preview', j.errors?.at(-1)?.message || `job ${j.state}`);
+      const p = readJSON(path.join(projectDir(localId), 'project.json'), {});
+      const files = [await upload(job.id, 'sheet.jpg', path.join(projectDir(localId), 'out', 'stills', 'sheet.jpg'), 'image/jpeg')];
+      await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck });
+      log('stills uploaded; waiting for approval online');
+    } else {
+      if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'stills' });
+      const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'final' });
+      const j = await follow(job.id, lj.id);
+      if (j.cancelled) return log('cancelled by the user');
+      if (j.state !== 'done') return fail(j.step || 'render', j.errors?.at(-1)?.message || `job ${j.state}`);
+      const p = readJSON(path.join(projectDir(localId), 'project.json'), {});
+      const v = p.versions.at(-1);
+      const vd = path.join(projectDir(localId), 'out', 'final', `v${v.v}`);
+      const want = [['captioned.mp4', 'video/mp4'], ['clean.mp4', 'video/mp4'], ['thumbnail.png', 'image/png'], ['captions.srt', 'application/x-subrip'], ['captions.json', 'application/json'], ['qa.json', 'application/json']];
+      const files = [];
+      for (const [n, t] of want) if (fs.existsSync(path.join(vd, n))) files.push(await upload(job.id, n, path.join(vd, n), t));
+      const dl = await worker('GET', `/api/downloads/${localId}--v${v.v}`).catch(() => null);
+      const qa = readJSON(path.join(vd, 'qa.json'), {});
+      await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck, qa: { passed: qa.passed, warnings: (qa.checks || []).filter((c) => c.status === 'warn').length }, video: dl ? { duration: dl.duration, width: dl.width, height: dl.height, fps: dl.fps, size: dl.size } : { duration: v.seconds } });
+      log(`video uploaded (${files.length} files)`);
+    }
+  } catch (e) { await fail(job.kind, e.message).catch(() => {}); }
+}
+
+log(`BloxStash render agent on ${NAME}: hub ${HUB}`);
+let lastLib = 0, first = true;
+for (;;) {
+  try {
+    if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
+    const c = await hub('/agent/claim');
+    if (c.job) await runJob(c);
+    else await sleep(15000);
+  } catch (e) { log(e.message); await sleep(30000); }
+}
