@@ -11,19 +11,41 @@ CREATE TABLE IF NOT EXISTS radar_videos (id TEXT PRIMARY KEY, title TEXT, descri
 CREATE TABLE IF NOT EXISTS radar_obs (id TEXT PRIMARY KEY, video_id TEXT NOT NULL, observed_at TEXT NOT NULL, views INTEGER, likes INTEGER, comments INTEGER, subscribers INTEGER, source TEXT);
 CREATE INDEX IF NOT EXISTS radar_obs_video ON radar_obs(video_id, observed_at);
 CREATE TABLE IF NOT EXISTS radar_saved (user_id TEXT NOT NULL, video_id TEXT NOT NULL, category TEXT, note TEXT, analysis TEXT, saved_at TEXT NOT NULL, PRIMARY KEY (user_id, video_id));
-CREATE TABLE IF NOT EXISTS radar_cache (k TEXT PRIMARY KEY, at TEXT NOT NULL, body TEXT NOT NULL)`;
+CREATE TABLE IF NOT EXISTS radar_cache (k TEXT PRIMARY KEY, at TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS radar_creators (user_id TEXT NOT NULL, channel_id TEXT NOT NULL, title TEXT, handle TEXT, thumb TEXT, url TEXT, subscribers INTEGER, uploads TEXT,
+  added_at TEXT NOT NULL, last_checked TEXT, seen_at TEXT, PRIMARY KEY (user_id, channel_id))`;
 
 export const CATEGORIES = {
   town: { label: 'In This Town', q: 'roblox "in this town" story' },
   world: { label: 'In This World', q: 'roblox "in this world" story' },
   school: { label: 'School Stories', q: 'roblox school story' },
   family: { label: 'Family Stories', q: 'roblox family story' },
-  horror: { label: 'Horror Stories', q: 'roblox horror story' },
+  horror: { label: 'Horror and Suspense', q: 'roblox horror story' },
   mystery: { label: 'Mystery Stories', q: 'roblox mystery story' },
-  comedy: { label: 'Comedy Stories', q: 'roblox funny story' },
+  comedy: { label: 'Comedy', q: 'roblox funny story' },
+  roleplay: { label: 'Roleplay Stories', q: 'roblox roleplay story' },
+  survival: { label: 'Survival Stories', q: 'roblox survival story' },
 };
 const RANGES = { '24h': 1, '7d': 7, '30d': 30, '90d': 90, '1y': 365, all: null };
-const SORTS = { views: 'viewCount', recent: 'date', score: 'viewCount' };
+// how YouTube is asked for the page, and how BloxStash then orders that page. YouTube's search can order only by
+// views, date, rating or relevance, so "least", "fewest", "oldest" and the engagement sorts order the current page.
+export const SORTS = {
+  popular: { label: 'Most popular (viral score)', api: 'viewCount', key: (x) => x.score.value, dir: -1 },
+  least: { label: 'Least popular (viral score)', api: 'relevance', key: (x) => x.score.value, dir: 1 },
+  views: { label: 'Most views', api: 'viewCount', key: (x) => x.metrics.views.value, dir: -1 },
+  fewest_views: { label: 'Fewest views', api: 'relevance', key: (x) => x.metrics.views.value, dir: 1 },
+  likes: { label: 'Most likes', api: 'viewCount', key: (x) => x.metrics.likes.value, dir: -1 },
+  fewest_likes: { label: 'Fewest likes', api: 'relevance', key: (x) => x.metrics.likes.value, dir: 1 },
+  comments: { label: 'Most comments', api: 'viewCount', key: (x) => x.metrics.comments.value, dir: -1 },
+  engagement: { label: 'Highest engagement', api: 'viewCount', key: (x) => x.metrics.engagementRate.value, dir: -1 },
+  trending: { label: 'Trending (views per day)', api: 'viewCount', key: (x) => x.metrics.viewsPerDay.value, dir: -1 },
+  newest: { label: 'Newest', api: 'date', key: (x) => Date.parse(x.publishedAt || 0), dir: -1 },
+  oldest: { label: 'Oldest', api: 'date', key: (x) => Date.parse(x.publishedAt || 0), dir: 1 },
+  growing: { label: 'Recently growing (BloxStash observations)', api: 'viewCount', key: (x) => x.observed.steps.at(-1)?.perDay ?? null, dir: -1 },
+};
+const LEGACY = { recent: 'newest', score: 'popular' };
+const sortPage = (items, sort) => { const S = SORTS[sort]; return [...items].sort((a, b) => { const x = S.key(a), y = S.key(b); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return (x - y) * S.dir; }); };
+const LANGS = ['en', 'id', 'es', 'pt', 'fr', 'de', 'tl', 'ja', 'ko'];
 export const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const API = process.env.BX_RADAR_TEST_API || 'https://www.googleapis.com/youtube/v3';
 const now = () => new Date().toISOString();
@@ -69,16 +91,24 @@ export function makeRadar({ db, keyFor, chatFor }) {
     const saved = await db.one('SELECT category, note, analysis, saved_at FROM radar_saved WHERE user_id=$1 AND video_id=$2', [u.id, id]);
     return { id: v.id, platform: 'YouTube', title: v.title, channel: v.channel, publishedAt: v.published_at, durationS: v.duration_s, url: v.url, thumb: v.thumb_url,
       description: v.description, tags: JSON.parse(v.tags || '[]'), firstSeen: v.first_seen, saved: !!saved, savedAt: saved?.saved_at || null, category: saved?.category || null,
-      analysis: saved?.analysis ? JSON.parse(saved.analysis) : null, ...analyze(v, obs) };
+      analysis: saved?.analysis ? JSON.parse(saved.analysis) : null, collectedAt: obs.at(-1)?.observed_at || null, channelId: v.channel_id, ...analyze(v, obs) };
   }
 
   async function search(u, q0 = {}) {
     const cat = CATEGORIES[q0.category] ? q0.category : null;
-    const q = str(q0.q, 120).trim() || CATEGORIES[cat || 'town'].q;
-    const range = RANGES[q0.range] !== undefined ? q0.range : '30d', sort = SORTS[q0.sort] ? q0.sort : 'views';
+    const words = [str(q0.q, 120).trim(), str(q0.creator, 60).trim(), str(q0.hashtag, 40).trim().replace(/^#?(.+)$/, '#$1')].filter((x) => x && x !== '#').join(' ');
+    const q = words || CATEGORIES[cat || 'town'].q;
+    const range = RANGES[q0.range] !== undefined ? q0.range : '30d', sort = SORTS[LEGACY[q0.sort] || q0.sort] ? LEGACY[q0.sort] || q0.sort : 'popular';
     const pageToken = /^[\w-]{0,60}$/.test(q0.pageToken || '') ? q0.pageToken || '' : '';
-    const params = { part: 'snippet', type: 'video', q, order: SORTS[sort], maxResults: 24, videoDuration: q0.duration === 'any' ? undefined : 'short', pageToken, safeSearch: 'moderate',
-      publishedAfter: RANGES[range] ? new Date(Date.now() - RANGES[range] * 86400e3).toISOString().slice(0, 13) + ':00:00Z' : undefined };
+    const page = Math.max(1, Math.min(50, Number(q0.page) || 1));
+    const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null);
+    const from = day(q0.from), to = day(q0.to);
+    if (from && to && from > to) throw err(400, 'The start date must be before the end date.');
+    const params = { part: 'snippet', type: 'video', q, order: SORTS[sort].api, maxResults: 24, pageToken, safeSearch: 'moderate',
+      videoDuration: ['short', 'medium', 'long'].includes(q0.duration) ? q0.duration : q0.duration === 'any' ? undefined : 'short',
+      relevanceLanguage: LANGS.includes(q0.lang) ? q0.lang : undefined,
+      publishedAfter: from ? `${from}T00:00:00Z` : RANGES[range] ? new Date(Date.now() - RANGES[range] * 86400e3).toISOString().slice(0, 13) + ':00:00Z' : undefined,
+      publishedBefore: to ? `${to}T23:59:59Z` : undefined };
     const key = JSON.stringify(params);
     const c = await db.one('SELECT at, body FROM radar_cache WHERE k=$1', [key]);
     let res, cached = null;
@@ -90,10 +120,75 @@ export function makeRadar({ db, keyFor, chatFor }) {
     const ids = (res.items || []).map((x) => x.id?.videoId).filter((x) => VIDEO_ID.test(x || ''));
     if (ids.length && !cached) { const d = await yt(u, 'videos', { part: 'snippet,statistics,contentDetails', id: ids.join(','), maxResults: 50 }); for (const v of d.items || []) await storeVideo(v, 'radar search'); }
     let items = (await Promise.all(ids.map((id) => row(u, id)))).filter(Boolean);
-    if (sort === 'score') items = items.sort((a, b) => (b.score.value ?? -1) - (a.score.value ?? -1));
-    return { items, query: { q, category: cat, range, sort }, page: { next: res.nextPageToken || null, prev: res.prevPageToken || null }, cached,
-      note: cached ? `Cached results from ${new Date(cached).toLocaleString()} (refreshed every 30 minutes to save YouTube quota).` : null, scoreMethod: SCORE_METHOD.name };
+    // ranges the API cannot filter: applied to this page, and said so
+    const num = (v) => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
+    const lim = { minViews: num(q0.minViews), maxViews: num(q0.maxViews), minLikes: num(q0.minLikes), maxLikes: num(q0.maxLikes) };
+    const before = items.length;
+    items = items.filter((x) => { const v = x.metrics.views.value, l = x.metrics.likes.value;
+      return (lim.minViews == null || (v != null && v >= lim.minViews)) && (lim.maxViews == null || (v != null && v <= lim.maxViews)) && (lim.minLikes == null || (l != null && l >= lim.minLikes)) && (lim.maxLikes == null || (l != null && l <= lim.maxLikes)); });
+    items = sortPage(items, sort);
+    const notes = [];
+    if (cached) notes.push(`Cached results from ${new Date(cached).toLocaleString()} (refreshed every 30 minutes to save YouTube quota).`);
+    if (SORTS[sort].api !== 'viewCount' || ['least', 'fewest_views', 'fewest_likes', 'oldest', 'engagement', 'comments', 'growing', 'trending', 'likes', 'popular'].includes(sort))
+      notes.push(`"${SORTS[sort].label}" orders the ${ids.length} videos on this page; YouTube returned the page ordered by ${SORTS[sort].api === 'date' ? 'date' : SORTS[sort].api === 'relevance' ? 'relevance' : 'view count'}${SORTS[sort].dir === 1 && sort !== 'oldest' ? ' (its search cannot return the least-viewed videos of all YouTube)' : ''}.`);
+    if (before !== items.length) notes.push(`${before - items.length} videos on this page are outside your view or like range.`);
+    if (sort === 'engagement') notes.push('Engagement = (likes + comments) / views x 100. Shares are not available from the YouTube API; videos with hidden likes or comments are left out of this order, not counted as zero.');
+    return { items, query: { q, category: cat, range, sort, from, to, duration: params.videoDuration || 'any', lang: params.relevanceLanguage || null },
+      page: { number: page, next: res.nextPageToken || null, prev: res.prevPageToken || null, first: (page - 1) * 24 + 1, last: (page - 1) * 24 + ids.length, total: res.pageInfo?.totalResults ?? null },
+      cached, note: notes.join(' ') || null, sorts: Object.fromEntries(Object.entries(SORTS).map(([k, v]) => [k, v.label])), scoreMethod: SCORE_METHOD.name, platforms: { youtube: 'available', tiktok: 'not available (no public search API)', instagram: 'not available (no public search API)' } };
   }
+
+  // ---------------------------------------------------------------- Creator Watchlist (public channels only)
+  function parseCreator(input) {
+    const t = str(input, 200).trim();
+    let m;
+    if ((m = t.match(/youtube\.com\/channel\/(UC[\w-]{22})/i)) || (m = t.match(/^(UC[\w-]{22})$/))) return { id: m[1] };
+    if ((m = t.match(/youtube\.com\/@([\w.-]{3,30})/i)) || (m = t.match(/^@([\w.-]{3,30})$/))) return { forHandle: `@${m[1]}` };
+    if ((m = t.match(/youtube\.com\/(?:user|c)\/([\w.-]{2,40})/i))) return { forUsername: m[1] };
+    if (/tiktok\.com|instagram\.com/i.test(t)) throw err(400, 'TikTok and Instagram creators cannot be followed: those platforms have no public API for other people\'s videos. YouTube channels work.');
+    throw err(400, 'Paste a YouTube channel link (youtube.com/@name or youtube.com/channel/UC...) or a @handle.');
+  }
+  async function follow(u, input) {
+    const r = await yt(u, 'channels', { part: 'snippet,statistics,contentDetails', ...parseCreator(input) });
+    const c = r.items?.[0]; if (!c) throw err(404, 'YouTube has no public channel with that link or handle.');
+    const sn = c.snippet || {};
+    await db.q('INSERT INTO radar_creators(user_id,channel_id,title,handle,thumb,url,subscribers,uploads,added_at,seen_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (user_id,channel_id) DO UPDATE SET title=excluded.title, thumb=excluded.thumb, subscribers=excluded.subscribers',
+      [u.id, c.id, str(sn.title, 120), str(sn.customUrl, 60) || null, sn.thumbnails?.default?.url || null, `https://www.youtube.com/channel/${c.id}`, c.statistics?.hiddenSubscriberCount ? null : intOrNull(c.statistics?.subscriberCount), c.contentDetails?.relatedPlaylists?.uploads || null, now(), now()]);
+    await check(u, c.id, true);
+    await db.q('UPDATE radar_creators SET seen_at=$1 WHERE user_id=$2 AND channel_id=$3', [now(), u.id, c.id]); // what exists at follow time is not "new"
+    return creators(u);
+  }
+  const unfollow = (u, id) => db.q('DELETE FROM radar_creators WHERE user_id=$1 AND channel_id=$2', [u.id, str(id, 40)]);
+  /** newest uploads of followed channels (uploads playlist: 1 quota unit each); stale channels only unless forced */
+  async function check(u, only = null, force = false) {
+    const list = await db.q('SELECT * FROM radar_creators WHERE user_id=$1' + (only ? ' AND channel_id=$2' : ''), only ? [u.id, only] : [u.id]);
+    let added = 0;
+    for (const c of list) {
+      if (!force && c.last_checked && Date.now() - Date.parse(c.last_checked) < 6 * 3600e3) continue;
+      if (!c.uploads) continue;
+      const pl = await yt(u, 'playlistItems', { part: 'contentDetails', playlistId: c.uploads, maxResults: 12 });
+      const ids = (pl.items || []).map((x) => x.contentDetails?.videoId).filter((x) => VIDEO_ID.test(x || ''));
+      if (ids.length) { const known = new Set((await db.q(`SELECT id FROM radar_videos WHERE id IN (${ids.map((_, i) => `$${i + 1}`).join(',')})`, ids)).map((x) => x.id)); added += ids.filter((x) => !known.has(x)).length;
+        const d = await yt(u, 'videos', { part: 'snippet,statistics,contentDetails', id: ids.join(','), maxResults: 50 }); for (const v of d.items || []) await storeVideo(v, 'creator watchlist'); }
+      await db.q('UPDATE radar_creators SET last_checked=$1 WHERE user_id=$2 AND channel_id=$3', [now(), u.id, c.channel_id]);
+    }
+    return { checked: list.length, newVideos: added };
+  }
+  async function creators(u) {
+    const list = await db.q('SELECT * FROM radar_creators WHERE user_id=$1 ORDER BY added_at', [u.id]);
+    return Promise.all(list.map(async (c) => ({ id: c.channel_id, title: c.title, handle: c.handle, thumb: c.thumb, url: c.url, subscribers: c.subscribers, addedAt: c.added_at, lastChecked: c.last_checked,
+      newCount: Number((await db.one('SELECT COUNT(*) AS n FROM radar_videos WHERE channel_id=$1 AND first_seen > $2', [c.channel_id, c.seen_at || c.added_at])).n) })));
+  }
+  async function creatorVideos(u, id, sort = 'newest') {
+    const c = await db.one('SELECT * FROM radar_creators WHERE user_id=$1 AND channel_id=$2', [u.id, str(id, 40)]);
+    if (!c) throw err(404, 'You do not follow this creator.');
+    const vids = await db.q('SELECT id, first_seen FROM radar_videos WHERE channel_id=$1 ORDER BY published_at DESC LIMIT 50', [c.channel_id]);
+    const fresh = new Set(vids.filter((v) => v.first_seen > (c.seen_at || c.added_at)).map((v) => v.id));
+    const items = (await Promise.all(vids.map((v) => row(u, v.id)))).filter(Boolean).map((x) => ({ ...x, isNew: fresh.has(x.id) }));
+    await db.q('UPDATE radar_creators SET seen_at=$1 WHERE user_id=$2 AND channel_id=$3', [now(), u.id, c.channel_id]);
+    return { creator: { id: c.channel_id, title: c.title, url: c.url, lastChecked: c.last_checked }, items: sortPage(items, SORTS[sort] ? sort : 'newest') };
+  }
+  async function newCount(u) { const r = await creators(u); return r.reduce((a, c) => a + c.newCount, 0); }
 
   async function saved(u) { const r = await db.q('SELECT video_id FROM radar_saved WHERE user_id=$1 ORDER BY saved_at DESC LIMIT 200', [u.id]); return (await Promise.all(r.map((x) => row(u, x.video_id)))).filter(Boolean); }
   async function save(u, id, b = {}) {
@@ -125,5 +220,5 @@ Return {"hook": string, "story_idea": string, "structure": string, "character_ro
     await db.q('UPDATE radar_saved SET analysis=$1 WHERE user_id=$2 AND video_id=$3', [JSON.stringify(analysis), u.id, id]);
     return row(u, id);
   }
-  return { search, saved, save, unsave, analyzeVideo, row, CATEGORIES };
+  return { search, saved, save, unsave, analyzeVideo, row, CATEGORIES, follow, unfollow, check, creators, creatorVideos, newCount };
 }

@@ -3,6 +3,20 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.4.0 - 2026-12-09
+- Radar: Roleplay and Survival stories added (9 types); 12 orders (most/least popular, most/fewest views, most/fewest
+  likes, most comments, highest engagement, trending, newest, oldest, recently growing) with a note when an order is
+  applied to the page YouTube returned; real Previous/Next with page number and result range; search by keywords,
+  creator, hashtag; filters for upload dates, length, language, views and likes; duration and data-collection time on
+  every card; missing YouTube metrics shown as Unavailable, never zero; engagement formula shown.
+- Creator Watchlist: follow public YouTube channels by link or @handle, view their videos (recent, most views, most
+  likes), new uploads detected when the list is opened (at most every 6 hours) or with Check now, "new" counts on
+  Radar and Home, last checked time; private per member. TikTok and Instagram have no public API for this.
+- Video Maker: Active video skills (at least one; default roblox-reels, roblox-in-this-town, captions), Save skills
+  and Reset to default skills; only the selected skills' files go to the story AI and each story records which skills
+  and files it used. Groq now gets the smaller skill pack its free tier needs (as on the PC).
+- Light and dark mode, saved per member (dark stays the default).
+
 ## v1.3.0 - 2026-12-09
 - Characters on the website: the cast with a quick sketch of each look; create and edit (name, role, personality,
   Kokoro voice, style, skin/hair/shirt/pants/hat colours, hair, top, bottom, shared or private). The render PC saves

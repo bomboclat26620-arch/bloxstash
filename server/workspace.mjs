@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS library_changes (id TEXT PRIMARY KEY, user_id TEXT NO
 CREATE INDEX IF NOT EXISTS library_changes_state ON library_changes(state, created_at);
 CREATE TABLE IF NOT EXISTS schedule (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, project_id TEXT NOT NULL, platform TEXT NOT NULL, caption TEXT, at_utc TEXT NOT NULL, zone TEXT NOT NULL,
   state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS schedule_user_time ON schedule(user_id, at_utc)`;
+CREATE INDEX IF NOT EXISTS schedule_user_time ON schedule(user_id, at_utc);
+CREATE TABLE IF NOT EXISTS user_prefs (user_id TEXT PRIMARY KEY, prefs TEXT NOT NULL)`;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const now = () => new Date().toISOString();

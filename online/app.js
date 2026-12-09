@@ -45,8 +45,11 @@ async function start() {
   if (st.setupNeeded) return authScreen('Set up the owner account', [['code', st.setupHint === 'vercel' ? 'Setup code (Vercel > your project > Logs: the line "BloxStash owner setup code")' : 'Setup code (shown in the hub window on this PC)'], ['name', 'Your name'], ['email', 'Email', 'email'], ['password', 'Password (10+ characters)', 'password', 'minlength="10" autocomplete="new-password"']], 'Create owner account', 'This runs once. After it, people join only with your invite links.', async (d) => { await api('/auth/setup', 'POST', d); boot(); });
   return authScreen('Sign in', [['email', 'Email', 'email', 'autocomplete="username"'], ['password', 'Password', 'password', 'autocomplete="current-password"']], 'Sign in', 'Members only. Ask the owner for an invite link.', async (d) => { await api('/auth/login', 'POST', d); boot(); }, st.google ? `${GBTN('/auth/google/start', 'Continue with Google')}${st.ownerPending ? '<p class="callout">Owner: continue with Google using your owner email to finish setting up.</p>' : ''}<p class="or">or sign in with email</p>` : '');
 }
+function applyTheme(t) { document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark'; localStorage.setItem('bx.theme', document.documentElement.dataset.theme); }
+applyTheme(localStorage.getItem('bx.theme'));
 async function boot() {
   try { ME = await api('/api/me'); LIB = await api('/api/library'); } catch { return start(); }
+  if (ME.prefs?.theme) applyTheme(ME.prefs.theme);
   if (!location.hash || location.hash.startsWith('#/invite') || location.hash.startsWith('#/reset')) location.hash = '#/home';
   route();
 }
@@ -63,10 +66,12 @@ function shell(tab, inner, title) {
     ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
     <nav id="sidenav">${nav.map(([k, i, l]) => `<a href="#/${k}" class="${tab === k ? 'active' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>
     <div class="sidebar-foot">${pc}${a.online || !a.lastSeen ? '' : `<p>Last seen ${esc(new Date(a.lastSeen).toLocaleString())}</p>`}
+      <button class="ghost small theme-btn" id="theme">${document.documentElement.dataset.theme === 'light' ? '☾ Dark mode' : '☀ Light mode'}</button>
       <div class="me"><span class="avatar">${esc(initials(ME.user.name))}</span><div><b>${esc(ME.user.name)}</b><small>${esc(ME.user.role)}</small></div><span class="spacer"></span><button class="ghost small" id="out">Sign out</button></div></div></aside>
     <div id="main"><header id="topbar"><div class="top-title"><h1>${esc(t)}</h1><p>${esc(sub)}</p></div><div class="top-actions">${pc}<span class="avatar" title="${esc(ME.user.name)}">${esc(initials(ME.user.name))}</span></div></header>
     <section id="page">${inner}</section></div></div>`;
   $('#out').addEventListener('click', async () => { await api('/auth/logout', 'POST'); ME = null; start(); });
+  $('#theme').addEventListener('click', async (e) => { const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'; applyTheme(t); e.target.textContent = t === 'light' ? '☾ Dark mode' : '☀ Light mode'; ME.prefs = await api('/api/prefs', 'PUT', { theme: t }).catch(() => ME.prefs); });
 }
 async function route() {
   clearInterval(timer);
@@ -193,8 +198,26 @@ async function projectPage(id) {
       <label><span>Your idea</span><textarea data-f="premise" ${ed ? '' : 'disabled'}>${esc(p.premise)}</textarea></label>
       <label><span>Length</span><select data-f="targetSeconds" ${ed ? '' : 'disabled'}>${[50, 52, 55, 57, 60].map((n) => `<option ${n === p.targetSeconds ? 'selected' : ''} value="${n}">${n} seconds</option>`).join('')}</select></label>
       ${p.mine ? `<label><span>Who can see it</span><select data-f="visibility"><option value="private" ${p.visibility === 'private' ? 'selected' : ''}>Only me</option><option value="shared" ${p.visibility === 'shared' ? 'selected' : ''}>Everyone here</option></select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`}
+      <div class="skills-box" id="skillsbox"><span class="fine">Loading skills…</span></div>
       ${p.mine || ['owner', 'admin'].includes(ME.user.role) ? '<button class="danger small" data-a="delete">Delete project</button>' : ''}</div></aside>
   </div>`, [p.title, 'Video Maker · story, preview stills, 3D render on the render PC, download.']);
+  // active skills for this video (at least one); the 3D renderer is always the Roblox Reels engine
+  api('/api/skills').then((sk) => {
+    const box = $('#skillsbox'); if (!box) return;
+    const cur = new Set(p.skills?.length ? p.skills : sk.defaults);
+    const draw = () => { box.innerHTML = `<span class="eyebrow">Active video skills</span>${sk.selectable.map((n) => `<label class="row skill-pick"><input type="checkbox" data-sk="${esc(n)}" ${cur.has(n) ? 'checked' : ''} ${ed ? '' : 'disabled'}> ${esc(n)}${sk.defaults.includes(n) ? ' <span class="fine">default</span>' : ''}</label>`).join('')}
+      <p class="fine">Minimum 1 · selected ${cur.size}${p.skillsUsed ? ` · last story used: ${esc(p.skillsUsed.selected.join(', '))} (${p.skillsUsed.files.length} files)` : ''}</p>
+      ${ed ? '<div class="row"><button class="small" data-a="skills-save">Save skills</button><button class="ghost small" data-a="skills-reset">Reset to default skills</button></div>' : ''}`; };
+    draw();
+    box.addEventListener('change', (e) => { const c = e.target.closest('[data-sk]'); if (!c) return; if (!c.checked && cur.size <= 1) { c.checked = true; return toast('At least one skill must stay selected.'); } c.checked ? cur.add(c.dataset.sk) : cur.delete(c.dataset.sk); draw(); });
+    box.addEventListener('click', async (e) => { const b = e.target.closest('[data-a]'); if (!b || !b.dataset.a.startsWith('skills-')) return; e.stopPropagation();
+      try {
+        if (b.dataset.a === 'skills-reset') { cur.clear(); sk.defaults.forEach((n) => cur.add(n)); }
+        const r = await api(`/api/projects/${id}`, 'PUT', { skills: [...cur], rev }); rev = r.rev; p.skills = r.skills;
+        await api('/api/prefs', 'PUT', { defaultSkills: [...cur] });
+        toast(b.dataset.a === 'skills-reset' ? 'Reset to roblox-reels, roblox-in-this-town and captions' : `Saved: ${[...cur].join(', ')} (also your default for new videos)`); draw();
+      } catch (er) { toast(er.message); } }, true);
+  }).catch(() => { const box = $('#skillsbox'); if (box) box.innerHTML = '<span class="fine">Skills could not be loaded.</span>'; });
   let rev = p.rev, base = p.script, saveT = 0;
   const ta = $('#script'), sv = $('#sv'), wc = () => { $('#wc').textContent = `${ta.value.split(/\s+/).filter(Boolean).length} words · aim about 180-215 for ${p.targetSeconds} s (the real length is measured from the voice)`; };
   wc();
@@ -261,7 +284,7 @@ async function homePage() {
       <h2>Welcome back, ${esc(h.user.name)}.</h2><p>BloxStash workspace · ${esc(h.user.role)}. Write a story, let your render PC turn it into a 55-second 3D video, then download it.</p>
       <div class="row">${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}<a class="btn ghost" href="#/radar">Scan Radar</a></div></div>
       <div class="qa">${qa.map(([hr, i, l]) => `<a class="qa-item" href="${hr}"><span>${i}</span>${esc(l)}</a>`).join('')}</div></div>
-    <div class="stats">${tile(s.projects, 'Your projects')}${tile(s.videos, 'Finished videos')}${tile(s.rendering, 'Rendering or queued')}${tile(s.stories, 'Saved stories')}${tile(s.characters, 'Characters')}${tile(s.worlds, 'Worlds')}${tile(s.radarSaved, 'Radar references')}${tile(s.providers, 'AI providers ready')}</div>
+    <div class="stats">${tile(s.projects, 'Your projects')}${tile(s.videos, 'Finished videos')}${tile(s.rendering, 'Rendering or queued')}${tile(s.stories, 'Saved stories')}${tile(s.characters, 'Characters')}${tile(s.worlds, 'Worlds')}${tile(s.radarSaved, 'Radar references')}${s.creatorNew ? tile(s.creatorNew, 'New from creators you follow') : ''}${tile(s.providers, 'AI providers ready')}</div>
     <div class="owner-grid">
       <div class="card"><span class="eyebrow">Recent videos</span>${h.recentVideos.length ? `<div class="vgrid">${h.recentVideos.map((v) => `<a class="vcard" href="#/p/${v.id}"><div class="vthumb">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">🎬</span>'}</div><div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${v.duration ? `${esc(v.duration)} s · ` : ''}${esc(new Date(v.at).toLocaleDateString())}</span></div></a>`).join('')}</div>` : '<p class="fine">No finished videos yet.</p>'}
         <span class="eyebrow" style="margin-top:16px">Recent projects</span>${h.recentProjects.map((p) => `<a class="vm-item" href="#/p/${p.id}" style="margin-top:6px">${esc(p.title)}<small>${esc((STATUS[p.status] || [p.status])[0])} · ${esc(p.owner)} · ${esc(new Date(p.updatedAt).toLocaleString())}</small></a>`).join('') || '<p class="fine">No projects yet.</p>'}</div>
@@ -276,45 +299,78 @@ async function homePage() {
 }
 
 // ------------------------------------------------------------------ Radar
-let RADAR = { category: 'town', q: '', range: '30d', sort: 'views', tab: 'search', page: '' };
-async function radarPage() {
-  const tabs = `<div class="row radar-tabs"><button class="${RADAR.tab === 'search' ? '' : 'ghost'} small" data-a="tab" data-v="search">Discover</button><button class="${RADAR.tab === 'saved' ? '' : 'ghost'} small" data-a="tab" data-v="saved">Saved</button></div>`;
-  shell('radar', `${tabs}<div class="card"><p class="fine">Loading…</p></div>`);
-  let res, cats;
-  try {
-    cats = (await api('/api/radar/categories')).categories;
-    res = RADAR.tab === 'saved' ? await api('/api/radar/saved') : await api(`/api/radar/search?${new URLSearchParams({ category: RADAR.category, q: RADAR.q, range: RADAR.range, sort: RADAR.sort, pageToken: RADAR.page })}`);
-  } catch (e) {
-    return shell('radar', `${tabs}<div class="callout bad">${esc(e.message)}</div>${/YouTube Data API key/.test(e.message) ? '<a class="btn" href="#/ai">Open Connect AI</a>' : ''}`);
-  }
-  const num = (n) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
-  const card = (v) => `<div class="vcard radar-card" data-id="${v.id}"><a class="vthumb" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">▶</span>'}${v.score.value != null ? `<span class="badge">Score ${esc(v.score.value)}</span>` : ''}</a>
-    <div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${esc(v.channel)} · ${esc(v.platform)} · ${v.publishedAt ? esc(new Date(v.publishedAt).toLocaleDateString()) : ''}</span>
-      <span class="fine">${num(v.metrics.views.value)} views · ${num(v.metrics.likes.value)} likes · ${num(v.metrics.comments.value)} comments${v.metrics.viewsPerDay.value != null ? ` · ${num(v.metrics.viewsPerDay.value)}/day` : ''}</span>
-      <span class="fine">Discovered ${esc(new Date(v.firstSeen).toLocaleDateString())}${v.saved ? ' · <b>Saved</b>' : ''}${v.analysis ? ' · analysed' : ''}</span>
+let RADAR = { category: 'town', q: '', creator: '', hashtag: '', range: '30d', from: '', to: '', duration: 'short', lang: '', sort: 'popular', minViews: '', maxViews: '', minLikes: '', maxLikes: '', tab: 'search', tokens: [''], page: 1, more: false, creatorId: null, creatorSort: 'newest' };
+const num = (n) => (n == null ? 'Unavailable' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
+const dur = (s) => (s == null ? 'Unavailable' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+function radarCard(v) {
+  return `<div class="vcard radar-card" data-id="${v.id}"><a class="vthumb" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">▶</span>'}${v.score.value != null ? `<span class="badge">Score ${esc(v.score.value)}</span>` : ''}${v.isNew ? '<span class="badge ok new-badge">New</span>' : ''}<span class="dur">${esc(dur(v.durationS))}</span></a>
+    <div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${esc(v.channel)} · ${esc(v.platform)} · published ${v.publishedAt ? esc(new Date(v.publishedAt).toLocaleDateString()) : 'Unavailable'}</span>
+      <span class="fine">${num(v.metrics.views.value)} views · ${num(v.metrics.likes.value)} likes · ${num(v.metrics.comments.value)} comments${v.metrics.engagementRate.value != null ? ` · ${esc(v.metrics.engagementRate.value)}% engagement` : ''}${v.metrics.viewsPerDay.value != null ? ` · ${num(v.metrics.viewsPerDay.value)}/day` : ''}</span>
+      <span class="fine">Data collected ${v.collectedAt ? esc(new Date(v.collectedAt).toLocaleString()) : 'Unavailable'}${v.saved ? ' · <b>Saved</b>' : ''}${v.analysis ? ' · analysed' : ''}</span>
       <div class="row" style="margin-top:6px"><button class="${v.saved ? 'ghost' : ''} small" data-a="${v.saved ? 'unsave' : 'save'}">${v.saved ? 'Saved ✓' : 'Save'}</button><button class="ghost small" data-a="analyze">${v.analysis ? 'Analysis' : 'Analyze'}</button><a class="btn ghost small" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open</a>${ME.user.role === 'viewer' ? '' : '<button class="small" data-a="create">Create My Version</button>'}</div>
       <div class="analysis"></div></div></div>`;
-  const filters = RADAR.tab === 'saved' ? '' : `<div class="card radar-filters"><div class="row">${Object.entries(cats).map(([k, l]) => `<button class="${RADAR.category === k && !RADAR.q ? '' : 'ghost'} small" data-a="cat" data-v="${k}">${esc(l)}</button>`).join('')}</div>
-    <form id="rq" class="form-row" style="margin-top:10px"><input name="q" value="${esc(RADAR.q)}" placeholder="Or search your own words, e.g. roblox story nobody can lie"><select name="range">${[['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'], ['1y', 'Last year'], ['all', 'All time']].map(([v, l]) => `<option value="${v}" ${RADAR.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select><select name="sort">${[['views', 'Most views'], ['recent', 'Most recent'], ['score', 'Highest viral score']].map(([v, l]) => `<option value="${v}" ${RADAR.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><button>Search</button></form>
-    ${res.note ? `<p class="fine" style="margin-top:8px">${esc(res.note)}</p>` : ''}</div>`;
+}
+function showAnalysis(el, a) { if (!el) return; el.innerHTML = `<dl class="props analysis-box">${[['Hook', a.hook], ['Story idea', a.story_idea], ['Structure', a.structure], ['Characters', (a.character_roles || []).join(', ')], ['Environment', a.environment], ['Scenes', (a.scene_sequence || []).join(' → ')], ['Camera', a.camera_style], ['Narration', a.narration_format], ['Ending', a.ending], ['Your version', a.original_idea]].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || 'Unclear')}</dd>`).join('')}</dl><p class="fine">By ${esc(a.by)} from ${esc(a.basis)} · confidence ${esc(a.confidence || '?')}</p>`; }
+async function radarPage() {
+  const tabs = (newN = 0) => `<div class="row radar-tabs">${[['search', 'Discover'], ['watch', `Creator Watchlist${newN ? ` (${newN} new)` : ''}`], ['saved', 'Saved']].map(([k, l]) => `<button class="${RADAR.tab === k ? '' : 'ghost'} small" data-a="tab" data-v="${k}">${esc(l)}</button>`).join('')}</div>`;
+  shell('radar', `${tabs()}<div class="card"><p class="fine">Loading…</p></div>`);
+  let res, cats, creators = null;
+  try {
+    cats = (await api('/api/radar/categories')).categories;
+    if (RADAR.tab === 'saved') res = await api('/api/radar/saved');
+    else if (RADAR.tab === 'watch') { creators = await api('/api/radar/creators'); res = RADAR.creatorId ? await api(`/api/radar/creators/${RADAR.creatorId}/videos?sort=${RADAR.creatorSort}`) : { items: [] }; }
+    else { const P = { category: RADAR.category, q: RADAR.q, creator: RADAR.creator, hashtag: RADAR.hashtag, range: RADAR.range, from: RADAR.from, to: RADAR.to, duration: RADAR.duration, lang: RADAR.lang, sort: RADAR.sort, minViews: RADAR.minViews, maxViews: RADAR.maxViews, minLikes: RADAR.minLikes, maxLikes: RADAR.maxLikes, pageToken: RADAR.tokens[RADAR.page - 1] || '', page: RADAR.page };
+      res = await api(`/api/radar/search?${new URLSearchParams(Object.entries(P).filter(([, v]) => v !== '' && v != null))}`); }
+  } catch (e) {
+    return shell('radar', `${tabs()}<div class="callout bad">${esc(e.message)}</div>${/YouTube Data API key/.test(e.message) ? '<a class="btn" href="#/ai">Open Connect AI</a>' : ''}`);
+  }
   const items = res.items || [];
-  shell('radar', `${tabs}${filters}${items.length ? `<div class="vgrid radar-grid">${items.map(card).join('')}</div>` : `<div class="card empty"><h3>${RADAR.tab === 'saved' ? 'Nothing saved yet' : 'No videos found'}</h3><p>${RADAR.tab === 'saved' ? 'Press Save on a video in Discover.' : 'Try another category, range or words.'}</p></div>`}
-    ${RADAR.tab === 'search' && (res.page?.next || res.page?.prev) ? `<div class="row">${res.page.prev ? `<button class="ghost small" data-a="page" data-v="${esc(res.page.prev)}">← Previous</button>` : ''}${res.page.next ? `<button class="ghost small" data-a="page" data-v="${esc(res.page.next)}">Next →</button>` : ''}</div>` : ''}
-    <p class="fine">Radar reads only public data from the YouTube Data API (title, channel, description, tags, counts). Videos are never downloaded. Create My Version writes an original story with your characters; it never copies the source.</p>`);
-  const showAnalysis = (el, a) => { el.innerHTML = `<dl class="props analysis-box">${[['Hook', a.hook], ['Story idea', a.story_idea], ['Structure', a.structure], ['Characters', (a.character_roles || []).join(', ')], ['Environment', a.environment], ['Scenes', (a.scene_sequence || []).join(' → ')], ['Camera', a.camera_style], ['Narration', a.narration_format], ['Ending', a.ending], ['Your version', a.original_idea]].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || '—')}</dd>`).join('')}</dl><p class="fine">By ${esc(a.by)} from ${esc(a.basis)} · confidence ${esc(a.confidence || '?')}</p>`; };
+  let top = '';
+  if (RADAR.tab === 'search') {
+    const sel = (name, list, cur) => `<select name="${name}">${list.map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    top = `<div class="card radar-filters"><div class="row">${Object.entries(cats).map(([k, l]) => `<button class="${RADAR.category === k && !RADAR.q && !RADAR.creator && !RADAR.hashtag ? '' : 'ghost'} small" data-a="cat" data-v="${k}">${esc(l)}</button>`).join('')}</div>
+      <form id="rq"><div class="form-4" style="margin-top:10px"><input name="q" value="${esc(RADAR.q)}" placeholder="Keywords, topic or video title"><input name="creator" value="${esc(RADAR.creator)}" placeholder="Creator name"><input name="hashtag" value="${esc(RADAR.hashtag)}" placeholder="#hashtag">
+        ${sel('sort', Object.entries(res.sorts || {}), RADAR.sort)}</div>
+      <div class="form-4" style="margin-top:8px">${sel('platform', [['youtube', 'YouTube'], ['tiktok', 'TikTok (no public search API)'], ['instagram', 'Instagram (no public search API)']], 'youtube')}${sel('range', [['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'], ['1y', 'Last year'], ['all', 'All time'], ['custom', 'Custom dates']], RADAR.from || RADAR.to ? 'custom' : RADAR.range)}
+        ${sel('duration', [['short', 'Shorts (under 4 min)'], ['medium', '4 to 20 min'], ['long', 'Over 20 min'], ['any', 'Any length']], RADAR.duration)}${sel('lang', [['', 'Any language'], ['en', 'English'], ['id', 'Indonesian'], ['es', 'Spanish'], ['pt', 'Portuguese'], ['tl', 'Filipino'], ['fr', 'French'], ['de', 'German'], ['ja', 'Japanese'], ['ko', 'Korean']], RADAR.lang)}</div>
+      <details ${RADAR.more ? 'open' : ''} id="more"><summary>More filters (dates, views, likes)</summary><div class="form-4" style="margin-top:8px"><label><span>From</span><input type="date" name="from" value="${esc(RADAR.from)}"></label><label><span>To</span><input type="date" name="to" value="${esc(RADAR.to)}"></label>
+        <label><span>Views from / to</span><div class="row" style="flex-wrap:nowrap"><input name="minViews" inputmode="numeric" value="${esc(RADAR.minViews)}" placeholder="min"><input name="maxViews" inputmode="numeric" value="${esc(RADAR.maxViews)}" placeholder="max"></div></label>
+        <label><span>Likes from / to</span><div class="row" style="flex-wrap:nowrap"><input name="minLikes" inputmode="numeric" value="${esc(RADAR.minLikes)}" placeholder="min"><input name="maxLikes" inputmode="numeric" value="${esc(RADAR.maxLikes)}" placeholder="max"></div></label></div></details>
+      <div class="row" style="margin-top:10px"><button>Search</button><button type="button" class="ghost" data-a="clear">Clear filters</button></div></form>
+      ${res.note ? `<p class="fine" style="margin-top:8px">${esc(res.note)}</p>` : ''}</div>`;
+  } else if (RADAR.tab === 'watch') {
+    const cr = creators.creators;
+    top = `<div class="card"><form id="cf" class="row" style="flex-wrap:nowrap"><input name="url" placeholder="YouTube channel link, e.g. youtube.com/@creator, or @handle" required><button>Follow Creator</button></form>
+      <p class="fine" style="margin-top:8px">Public YouTube channels only. New uploads are checked when you open this tab (at most every 6 hours) or when you press Check now; TikTok and Instagram have no public API for other people's videos.${creators.checkError ? ` <b>Last check failed:</b> ${esc(creators.checkError)}` : ''}</p>
+      ${cr.length ? `<div class="row" style="margin:8px 0"><button class="ghost small" data-a="checknow">Check now</button></div>${cr.map((c) => `<div class="row creator ${RADAR.creatorId === c.id ? 'on' : ''}">${c.thumb ? `<img src="${esc(c.thumb)}" alt="" class="avatar-img">` : ''}<div><b>${esc(c.title)}</b><span class="fine"> ${esc(c.handle || '')} · ${c.subscribers != null ? `${num(c.subscribers)} subscribers` : 'subscribers hidden'} · checked ${c.lastChecked ? esc(new Date(c.lastChecked).toLocaleString()) : 'never'}</span></div><span class="spacer"></span>${c.newCount ? `<span class="badge ok">${c.newCount} new</span>` : ''}<button class="small" data-a="cvids" data-id="${c.id}">View videos</button><a class="btn ghost small" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">View Creator</a><button class="danger small" data-a="unfollow" data-id="${c.id}">Unfollow</button></div>`).join('')}` : '<p class="fine">You do not follow any creator yet.</p>'}
+      ${RADAR.creatorId && res.creator ? `<div class="row" style="margin-top:10px"><b>${esc(res.creator.title)}</b><span class="spacer"></span><select id="csort" style="width:auto">${[['newest', 'Recent posts'], ['views', 'Most views'], ['likes', 'Most likes'], ['popular', 'Most popular']].map(([v, l]) => `<option value="${v}" ${RADAR.creatorSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}</div>`;
+  }
+  const pager = RADAR.tab === 'search' && res.page ? `<div class="row pager"><button class="ghost small" data-a="prev" ${RADAR.page > 1 ? '' : 'disabled'}>← Previous</button><span class="fine">Page ${res.page.number} · results ${res.page.last ? `${res.page.first}–${res.page.last}` : 'none'}${res.page.total ? ` of about ${num(res.page.total)}` : ''}</span><button class="ghost small" data-a="next" ${res.page.next ? '' : 'disabled'}>Next →</button></div>` : '';
+  const newN = creators ? creators.creators.reduce((a, c) => a + c.newCount, 0) : 0;
+  shell('radar', `${tabs(newN)}${top}${pager}${items.length ? `<div class="vgrid radar-grid">${items.map(radarCard).join('')}</div>` : RADAR.tab === 'watch' && !RADAR.creatorId ? '' : `<div class="card empty"><h3>${RADAR.tab === 'saved' ? 'Nothing saved yet' : 'No videos found'}</h3><p>${RADAR.tab === 'saved' ? 'Press Save on a video in Discover.' : 'Try another category, range, filter or words.'}</p></div>`}${pager}
+    <p class="fine">Radar reads only public data from the YouTube Data API (title, channel, description, tags, counts). Metrics YouTube does not give are shown as Unavailable, never as zero. Videos are never downloaded. Create My Version writes an original story with your characters; it never copies the source.</p>`);
   for (const v of items) if (v.analysis) showAnalysis($(`[data-id="${v.id}"] .analysis`), v.analysis);
-  $('#rq')?.addEventListener('submit', (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); Object.assign(RADAR, { q: f.q.trim(), range: f.range, sort: f.sort, page: '' }); radarPage(); });
+  $('#more')?.addEventListener('toggle', (e) => { RADAR.more = e.target.open; });
+  $('#rq')?.addEventListener('submit', (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); if (f.platform !== 'youtube') { toast('Only YouTube has a public search API; TikTok and Instagram cannot be searched.'); return; }
+    Object.assign(RADAR, { q: f.q.trim(), creator: f.creator.trim(), hashtag: f.hashtag.trim(), sort: f.sort, range: f.range === 'custom' ? '30d' : f.range, from: f.range === 'custom' || f.from ? f.from : '', to: f.range === 'custom' || f.to ? f.to : '', duration: f.duration, lang: f.lang, minViews: f.minViews, maxViews: f.maxViews, minLikes: f.minLikes, maxLikes: f.maxLikes, tokens: [''], page: 1 }); radarPage(); });
+  $('#cf')?.addEventListener('submit', async (e) => { e.preventDefault(); const b = e.submitter; b.disabled = true; try { await api('/api/radar/creators', 'POST', { url: new FormData(e.target).get('url') }); toast('Following: their latest uploads are in View videos'); radarPage(); } catch (er) { toast(er.message); b.disabled = false; } });
+  $('#csort')?.addEventListener('change', (e) => { RADAR.creatorSort = e.target.value; radarPage(); });
   onClick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, cardEl = b.closest('[data-id]'), id = cardEl?.dataset.id;
-    if (a === 'tab') { RADAR.tab = b.dataset.v; RADAR.page = ''; return radarPage(); }
-    if (a === 'cat') { Object.assign(RADAR, { category: b.dataset.v, q: '', page: '' }); return radarPage(); }
-    if (a === 'page') { RADAR.page = b.dataset.v; return radarPage(); }
+    if (a === 'tab') { RADAR.tab = b.dataset.v; return radarPage(); }
+    if (a === 'cat') { Object.assign(RADAR, { category: b.dataset.v, q: '', creator: '', hashtag: '', tokens: [''], page: 1 }); return radarPage(); }
+    if (a === 'clear') { Object.assign(RADAR, { q: '', creator: '', hashtag: '', range: '30d', from: '', to: '', duration: 'short', lang: '', sort: 'popular', minViews: '', maxViews: '', minLikes: '', maxLikes: '', tokens: [''], page: 1 }); return radarPage(); }
+    if (a === 'next') { RADAR.tokens[RADAR.page] = res.page.next; RADAR.page++; radarPage(); return window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    if (a === 'prev') { RADAR.page = Math.max(1, RADAR.page - 1); radarPage(); return window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    if (a === 'cvids') { RADAR.creatorId = b.dataset.id; return radarPage(); }
     try {
+      if (a === 'checknow') { b.disabled = true; b.textContent = 'Checking…'; const r = await api('/api/radar/creators/check', 'POST'); toast(`${r.newVideos} new video(s) found`); return radarPage(); }
+      if (a === 'unfollow') { if (!confirm('Unfollow this creator?')) return; await api(`/api/radar/creators/${b.dataset.id}`, 'DELETE'); if (RADAR.creatorId === b.dataset.id) RADAR.creatorId = null; return radarPage(); }
       if (a === 'save') { await api(`/api/radar/${id}/save`, 'POST', { category: RADAR.category }); b.outerHTML = '<button class="ghost small" data-a="unsave">Saved ✓</button>'; toast('Saved to Radar > Saved'); }
       if (a === 'unsave') { await api(`/api/radar/${id}/save`, 'DELETE'); if (RADAR.tab === 'saved') return radarPage(); b.outerHTML = '<button class="small" data-a="save">Save</button>'; }
       if (a === 'analyze') { b.disabled = true; b.textContent = 'Analysing…'; const r = await api(`/api/radar/${id}/analyze`, 'POST'); showAnalysis(cardEl.querySelector('.analysis'), r.analysis); b.disabled = false; b.textContent = 'Analysis'; }
       if (a === 'create') { b.disabled = true; b.textContent = 'Writing your version…'; const p = await api(`/api/radar/${id}/create`, 'POST', {}); toast('Your own version is in the Video Maker'); location.hash = `#/p/${p.id}`; }
-    } catch (er) { toast(er.message); b.disabled = false; if (a === 'analyze') b.textContent = 'Analyze'; if (a === 'create') b.textContent = 'Create My Version'; }
+    } catch (er) { toast(er.message); b.disabled = false; if (a === 'analyze') b.textContent = 'Analyze'; if (a === 'create') b.textContent = 'Create My Version'; if (a === 'checknow') b.textContent = 'Check now'; }
   };
 }
 

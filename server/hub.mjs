@@ -19,7 +19,7 @@ import { makeAuth, atLeast } from './auth.mjs';
 import { makeStorage } from './storage.mjs';
 import { makeGoogle } from './google.mjs';
 import { makeOwner, currentVersion } from './owner.mjs';
-import { skillPack, brief } from '../local-worker/story-writer.js';
+import { skillPack, packFor, brief } from '../local-worker/story-writer.js';
 import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
 import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
@@ -169,6 +169,13 @@ async function keysView(u) {
 
 // ------------------------------------------------------------------ story writer (async run per project)
 const runs = new Map();
+// ---- skills selected for a project (at least one); the default is the three production skills
+export const DEFAULT_SKILLS = ['roblox-reels', 'roblox-in-this-town', 'captions'];
+const skillSelection = (list) => { const l = (Array.isArray(list) ? list : []).map((x) => STR(x, 60)).filter((x) => /^[\w.-]+$/.test(x)); return l.length ? [...new Set(l)].slice(0, 20) : DEFAULT_SKILLS; };
+async function knownSkills() { const s = await ws.skills(); return [...new Set([...s.server.filter((k) => k.available).map((k) => k.name), ...(s.pc || []).filter((k) => k.enabled !== false && k.valid !== false).map((k) => k.name)])]; }
+async function prefsGet(u) { const r = await db.one('SELECT prefs FROM user_prefs WHERE user_id=$1', [u.id]); return r ? JSON.parse(r.prefs) : {}; }
+async function prefsSet(u, patch) { const cur = await prefsGet(u), next = { ...cur, ...patch }; await db.q('INSERT INTO user_prefs(user_id,prefs) VALUES($1,$2) ON CONFLICT (user_id) DO UPDATE SET prefs=excluded.prefs', [u.id, JSON.stringify(next)]); return next; }
+
 /** one AI request with the member's own key (or the owner's shared key), first text provider that has one */
 async function chatFor(u, { system, user }) {
   for (const id of Object.keys(TEXT_PROVIDERS)) {
@@ -202,7 +209,9 @@ async function startWriter(u, p, action, via) {
   const ac = new AbortController();
   runs.set(p.id, { runId, ac });
   const lib = await libSnapshot();
-  const pack = skillPack();
+  const selected = skillSelection(p.data.skills);
+  const files = packFor(pick.id, action).filter((x) => selected.includes(x.split('/')[0]));
+  const pack = skillPack(files);
   const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
   const work = (async () => {
     let result;
@@ -219,7 +228,7 @@ async function startWriter(u, p, action, via) {
     if (fresh.data.writer?.runId !== runId || fresh.data.writer?.state !== 'running') return; // cancelled (saved state) or superseded
     if (result.ok) {
       if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
-      Object.assign(fresh.data, { script: result.script, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
+      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, files: pack.files, at: now() }, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
       if (['story_approved'].includes(fresh.status)) fresh.status = 'draft';
     } else fresh.data.writer = { state: 'failed', action, route: pick.id, finishedAt: now(), diagnostic: { kind: result.kind, cause: causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
     await saveP(fresh).catch(() => {});
@@ -290,13 +299,14 @@ async function apiRoutes(req, res, url, u) {
   const editor = () => { if (!atLeast(u.role, 'editor')) throw err(403, 'Viewers cannot change anything.'); };
   let x;
   if (p.startsWith('/api/owner/')) return ownerRoutes(req, res, p, m, u);
-  if (p === '/api/me') return send(res, 200, { user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
+  if (p === '/api/me') return send(res, 200, { prefs: await prefsGet(u), user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
   if (p === '/api/library') { const l = await libSnapshot(), vis = (x) => !x.ownerId || x.ownerId === u.id || x.shared; return send(res, 200, { characters: l.characters.filter(vis).map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.filter(vis).map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
   if (p === '/api/projects' && m === 'GET') { const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]); return send(res, 200, await Promise.all(rows.map((r) => view(u, { ...r, data: JSON.parse(r.data) })))); }
   if (p === '/api/projects' && m === 'POST') {
     editor(); const b = await body(req); const lib = await libSnapshot();
     const id = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
-    const data = { title: STR(b.title, 120) || 'Untitled story', premise: STR(b.premise, 4000), format: b.format === 'world' ? 'In This World' : 'In This Town', tone: STR(b.tone, 40) || 'Rule world with a twist', ending: STR(b.ending, 160), language: 'English',
+    const prefs = await prefsGet(u);
+    const data = { skills: skillSelection(prefs.defaultSkills), title: STR(b.title, 120) || 'Untitled story', premise: STR(b.premise, 4000), format: b.format === 'world' ? 'In This World' : 'In This Town', tone: STR(b.tone, 40) || 'Rule world with a twist', ending: STR(b.ending, 160), language: 'English',
       castIds: (Array.isArray(b.castIds) ? b.castIds : []).filter((c) => lib.characters.some((x) => x.id === c)).slice(0, 6), worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0]?.id || null, targetSeconds: clampTarget(b.targetSeconds), script: STR(b.script, 8000), scriptVersions: [], ownerName: u.name };
     await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, b.visibility === 'shared' ? 'shared' : 'private', JSON.stringify(data), 'draft', now(), now()]);
     return send(res, 200, await view(u, await loadP(id)));
@@ -305,6 +315,12 @@ async function apiRoutes(req, res, url, u) {
     if (m === 'GET') return send(res, 200, await view(u, await getP(u, x[1])));
     if (m === 'PUT') {
       editor(); const b = await body(req); const pr = await getP(u, x[1], true);
+      if ('skills' in b) {
+        if (!Array.isArray(b.skills) || !b.skills.length) throw err(400, 'Select at least one skill.');
+        const known = await knownSkills(); const bad = b.skills.filter((x) => !known.includes(x));
+        if (bad.length) throw err(400, `Unknown skill: ${bad.join(', ')}`);
+        pr.data.skills = skillSelection(b.skills);
+      }
       for (const k of ['title', 'premise', 'tone', 'ending']) if (k in b) pr.data[k] = STR(b[k], k === 'premise' ? 4000 : 160);
       if ('targetSeconds' in b) pr.data.targetSeconds = clampTarget(b.targetSeconds);
       if (Array.isArray(b.castIds)) pr.data.castIds = b.castIds.slice(0, 6).map((c) => STR(c, 60));
@@ -354,7 +370,15 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/characters' && m === 'POST') return send(res, 200, await ws.saveCharacter(u, await body(req)));
   if (p === '/api/worlds/duplicate' && m === 'POST') return send(res, 200, await ws.duplicateWorld(u, await body(req)));
   if ((x = p.match(/^\/api\/library-changes\/([\w-]{36})$/)) && m === 'DELETE') { await ws.dismiss(u, x[1]); return send(res, 200, { ok: true }); }
-  if (p === '/api/skills' && m === 'GET') return send(res, 200, await ws.skills());
+  if (p === '/api/skills' && m === 'GET') return send(res, 200, { ...(await ws.skills()), selectable: await knownSkills(), defaults: DEFAULT_SKILLS, mine: skillSelection((await prefsGet(u)).defaultSkills) });
+  if (p === '/api/prefs' && m === 'GET') return send(res, 200, await prefsGet(u));
+  if (p === '/api/prefs' && m === 'PUT') {
+    const b = await body(req), patch = {};
+    if ('theme' in b) patch.theme = b.theme === 'light' ? 'light' : 'dark';
+    if ('zone' in b) { try { new Intl.DateTimeFormat('en', { timeZone: STR(b.zone, 60) }); patch.zone = STR(b.zone, 60); } catch { throw err(400, 'Unknown time zone.'); } }
+    if ('defaultSkills' in b) { if (!Array.isArray(b.defaultSkills) || !b.defaultSkills.length) throw err(400, 'Select at least one skill.'); const known = await knownSkills(); patch.defaultSkills = skillSelection(b.defaultSkills.filter((x) => known.includes(x))); if (!patch.defaultSkills.length) throw err(400, 'Select at least one installed skill.'); }
+    return send(res, 200, await prefsSet(u, patch));
+  }
   // ---- Schedule (a posting plan per member, in their time zone; posting itself arrives with Auto Post)
   if (p === '/api/schedule' && m === 'GET') return send(res, 200, { items: await ws.listSchedule(u, STR(url.searchParams.get('from') || '0000', 30), STR(url.searchParams.get('to') || '9999', 30)), platforms: PLATFORMS });
   if (p === '/api/schedule' && m === 'POST') return send(res, 200, await ws.saveSchedule(u, await body(req)));
@@ -366,6 +390,12 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/radar/categories') return send(res, 200, { categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) });
   if (p === '/api/radar/search' && m === 'GET') return send(res, 200, await radar.search(u, Object.fromEntries(url.searchParams)));
   if (p === '/api/radar/saved' && m === 'GET') return send(res, 200, { items: await radar.saved(u) });
+  // Creator Watchlist: public YouTube channels; new uploads are checked when the list is opened (at most every 6 h)
+  if (p === '/api/radar/creators' && m === 'GET') { let checkError = null; await radar.check(u).catch((e) => { checkError = e.message; }); return send(res, 200, { creators: await radar.creators(u), checkError }); }
+  if (p === '/api/radar/creators' && m === 'POST') return send(res, 200, { creators: await radar.follow(u, (await body(req)).url) });
+  if (p === '/api/radar/creators/check' && m === 'POST') { const r = await radar.check(u, null, true); return send(res, 200, { ...r, creators: await radar.creators(u) }); }
+  if ((x = p.match(/^\/api\/radar\/creators\/(UC[\w-]{22})$/)) && m === 'DELETE') { await radar.unfollow(u, x[1]); return send(res, 200, { creators: await radar.creators(u) }); }
+  if ((x = p.match(/^\/api\/radar\/creators\/(UC[\w-]{22})\/videos$/)) && m === 'GET') return send(res, 200, await radar.creatorVideos(u, x[1], url.searchParams.get('sort')));
   if ((x = p.match(/^\/api\/radar\/([A-Za-z0-9_-]{11})\/(save|analyze|create)$/))) {
     if (x[2] === 'save' && m === 'POST') return send(res, 200, await radar.save(u, x[1], await body(req)));
     if (x[2] === 'save' && m === 'DELETE') { await radar.unsave(u, x[1]); return send(res, 200, { ok: true }); }
@@ -377,7 +407,7 @@ async function apiRoutes(req, res, url, u) {
       const lib = await libSnapshot(), b = await body(req), bf = radarBrief(r, lib);
       const a = r.analysis, id = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
       const castIds = (Array.isArray(b.castIds) && b.castIds.length ? b.castIds : bf.castIds.value).filter((c) => lib.characters.some((y) => y.id === c)).slice(0, 6);
-      const data = { title: STR(a.original_title || bf.title.value, 120), premise: STR(`${a.original_idea || bf.premise.value}`, 4000), format: r.category === 'world' ? 'In This World' : 'In This Town', tone: bf.tone.value, language: 'English',
+      const data = { skills: skillSelection((await prefsGet(u)).defaultSkills), title: STR(a.original_title || bf.title.value, 120), premise: STR(`${a.original_idea || bf.premise.value}`, 4000), format: r.category === 'world' ? 'In This World' : 'In This Town', tone: bf.tone.value, language: 'English',
         castIds, worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : bf.worldId.value || lib.worlds[0]?.id || null, targetSeconds: clampTarget(b.targetSeconds || 55), script: '', scriptVersions: [], ownerName: u.name,
         radarRef: { id: r.id, title: r.title, channel: r.channel, url: r.url }, brief: { genre: bf.genre, hook: { value: a.hook || bf.hook.value }, structure: { value: a.structure || bf.structure.value } } };
       await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, 'private', JSON.stringify(data), 'draft', now(), now()]);
@@ -400,7 +430,7 @@ async function apiRoutes(req, res, url, u) {
       user: { name: u.name, role: u.role }, date: now(),
       stats: { projects: mine.length, shared: rows.length - mine.length, videos: recentVideos.length ? (await db.one("SELECT COUNT(DISTINCT f.project_id) AS n FROM files f JOIN projects p ON p.id=f.project_id WHERE f.name='captioned.mp4' AND p.owner_id=$1", [u.id])).n * 1 : 0,
         rendering: mine.filter((r) => ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(r.status)).length, stories: mine.filter((r) => JSON.parse(r.data).script).length,
-        characters: lib.characters.length, worlds: lib.worlds.length, radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
+        characters: lib.characters.length, worlds: lib.worlds.length, creatorNew: await radar.newCount(u).catch(() => 0), radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
         providers: Object.values(keys).filter((k) => k.status?.state === 'connected' || k.sharedByOwner).length },
       upcoming: await ws.upcoming(u), recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
       system: { database: { ok: true, ms: dbMs }, storage: { ok: !storageProblem, problem: storageProblem }, renderPc: await agentInfo(), skills,
