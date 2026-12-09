@@ -2,11 +2,14 @@
 // voice -> word times -> plan -> stills -> sound -> frames -> encode -> captions -> QA -> final.
 // Every step runs a fixed program with an argument array (never a shell string built from input).
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { ROOT, ENGINE, TEMPLATE, projectDir, getProject, saveProject, library, scriptLines, now, newId, readJSON, writeJSON, httpErr } from './projects.js';
 import { planVideo } from './planner.js';
 import { registerVersion } from './downloads.js';
+import { analyze as analyzeThumbnail } from './thumbnail.js';
+import { musicProfile, musicFilePath, cleanMusic } from './music.js';
 import { cleanStyle, savedStyle, characterStyle } from './style.js';
 import { getSecret } from './secrets.js';
 import { requireSkills, verifyRequiredSkills, updateRecord, markLoaded, markUsed } from './production.js';
@@ -61,13 +64,15 @@ export function jobLog(id) {
   try { return fs.readFileSync(path.join(projectDir(j.projectId), 'logs', `${id}.log`), 'utf8').split('\n').slice(-400).join('\n'); } catch { return ''; }
 }
 
-export function createJob(projectId, what) {
+/** opts.oneClick: "Generate Full Video" (fullvideo.js) — the user asked for the finished video in one click, so the
+ *  still-preview approval is not required (the manual Generate preview / Render final path keeps that gate). */
+export function createJob(projectId, what, opts = {}) {
   const p = getProject(projectId);
   const steps = what === 'preview' ? PREVIEW : what === 'final' ? FINAL : what === 'all' ? STEPS : Array.isArray(what) ? what.filter((s) => STEPS.includes(s)) : null;
   if (!steps?.length) throw httpErr(400, 'unknown job type');
   requireSkills(); // roblox-reels, roblox-in-this-town and captions must be installed and usable; never another engine
   if (p.stages?.script_approved?.state !== 'done') throw httpErr(409, 'Approve the story first: nothing is produced before story approval.');
-  if (steps.some((s) => FINAL.includes(s)) && p.stages?.stills_approved?.state !== 'done') throw httpErr(409, 'Approve the still previews first: the full render starts only after the visual direction is approved.');
+  if (!opts.oneClick && steps.some((s) => FINAL.includes(s)) && p.stages?.stills_approved?.state !== 'done') throw httpErr(409, 'Approve the still previews first: the full render starts only after the visual direction is approved.');
   if ([...jobs.values()].some((j) => j.projectId === projectId && ['queued', 'running'].includes(j.state))) throw httpErr(409, 'This project already has a job running.');
   const job = { id: newId(), projectId, steps, state: 'queued', step: null, progress: { done: 0, total: steps.length }, createdAt: now(), errors: [], frames: null };
   jobs.set(job.id, job);
@@ -131,6 +136,11 @@ function exec(job, cmd, args, { cwd, onLine } = {}) {
 const ffprobeDuration = (f) => Number(spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f], { encoding: 'utf8' }).stdout.trim()) || 0;
 const frameFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : []).map((n) => { const m = n.match(/^element-(\d+)\.jpeg$/); return m ? Number(m[1]) : null; }).filter((x) => x !== null).sort((a, b) => a - b);
 
+/** copies the template's renderer code (src/bx/*.ts, *.tsx) into a project, so every plan, still and frame render uses
+ *  the current shared renderer: no project can render with an older copy that still drew black outlines */
+export function syncEngine(dir) {
+  for (const f of fs.readdirSync(path.join(TEMPLATE, 'src', 'bx'))) if (/\.(ts|tsx)$/.test(f)) fs.copyFileSync(path.join(TEMPLATE, 'src', 'bx', f), path.join(dir, 'src', 'bx', f));
+}
 async function run(job) {
   job.state = 'running'; job.startedAt = job.startedAt || now(); job.progress.done = 0; persist(job);
   const dir = projectDir(job.projectId);
@@ -143,6 +153,7 @@ async function run(job) {
       const p = getProject(job.projectId);
       if (p.stages?.[s]?.state === 'done' && p.stages[s].job === job.id) { job.progress.done++; continue; } // resumed job: skip finished steps
       job.step = s; persist(job); log(job, `== ${s}`);
+      if (s === 'stills' || s === 'frames') syncEngine(dir); // renders always use the shared (no-outline) renderer
       stage(p, s, 'running', { job: job.id }); saveProject(p);
       const extra = await STEP_FN[s](job, p, dir);
       recordStep(job, s, extra || {}, p);
@@ -265,8 +276,7 @@ const STEP_FN = {
     const cast = p.castIds.map((id) => lib.characters.find((c) => c.id === id)).filter(Boolean);
     const world = lib.worlds.find((x) => x.id === p.worldId);
     const pre = PRESETS[p.output.preset];
-    // keep the project's engine code in step with the template (per-video data lives only in plan.json)
-    for (const f of fs.readdirSync(path.join(TEMPLATE, 'src', 'bx'))) if (/\.(ts|tsx)$/.test(f)) fs.copyFileSync(path.join(TEMPLATE, 'src', 'bx', f), path.join(dir, 'src', 'bx', f));
+    syncEngine(dir); // keep the project's engine code in step with the template (per-video data lives only in plan.json)
     if (!checkSeconds(framesFor(seconds) / DURATION.fps).ok) throw new Error(`Narration gives ${(framesFor(seconds) / DURATION.fps).toFixed(2)} s, outside ${DURATION.min}-${DURATION.max} s: regenerate the voice.`);
     const { plan, report } = planVideo({ title: p.title, lines: scriptLines(p), words, cast, world, fps: p.output.fps, width: 1080, height: 1920, voiceSeconds: seconds, library: lib.characters, style: cleanStyle(p.style || savedStyle()), charStyle: characterStyle() });
     log(job, `style: ${JSON.stringify(plan.style)}`);
@@ -292,16 +302,35 @@ const STEP_FN = {
     return { stills: frames.length, sheet: 'out/stills/sheet.jpg' };
   },
   async sound(job, p, dir) {
-    const args = [path.join(PYDIR, 'mix_project.py'), '--voice-gain', String(p.audio.voiceGain), '--music-gain', String(p.audio.musicGain), '--sfx-gain', String(p.audio.sfxGain), '--fade', String(p.audio.fade)];
-    if (p.audio.musicFile) {
+    const plan = readJSON(path.join(dir, 'src', 'bx', 'plan.json'), null);
+    const videoSec = plan.totalFrames / plan.fps;
+    const mu = p.music ? cleanMusic(p.music, p.music) : null; // projects made before the music choice: legacy file only
+    const used = mu ? mu.enabled : !!p.audio.musicFile;
+    const args = [path.join(PYDIR, 'mix_project.py'), '--voice-gain', String(p.audio.voiceGain), '--music-gain', String(mu ? mu.volume : p.audio.musicGain), '--sfx-gain', String(p.audio.sfxGain), '--fade', String(mu ? mu.fadeOut : p.audio.fade), '--fade-in', String(mu ? mu.fadeIn : 0), '--short', mu ? mu.short : 'loop'];
+    let info = null;
+    fs.rmSync(path.join(dir, 'audio', 'music.wav'), { force: true });
+    if (mu?.enabled) {
+      const prof = musicProfile(), src = musicFilePath();
+      if (!src) throw new Error('Background music is set to YES, but no authorized audio file is uploaded for the Reference Track. Upload it in Video Maker > Audio, or choose NO. Nothing else is substituted.');
+      // from the chosen start; never longer than the video (the mixer cuts at the exact last sample)
+      await exec(job, 'ffmpeg', ['-y', '-v', 'error', '-ss', String(mu.start), '-i', src, '-t', (videoSec + 1).toFixed(3), '-ac', '2', '-ar', '48000', path.join(dir, 'audio', 'music.wav')]);
+      const avail = Math.max(0, (prof.duration || 0) - mu.start);
+      if (avail < videoSec - 0.02 && mu.short === 'ask') throw new Error(`The song is shorter than this video: ${avail.toFixed(2)} s from the chosen start, the video is ${videoSec.toFixed(2)} s. Choose in Video Maker > Audio: loop the song, leave the rest without music, or pick an earlier start. The video length is never changed to fit the song.`);
+      args.push('--music', path.join(dir, 'audio', 'music.wav'));
+      info = { enabled: true, title: prof.title, artist: prof.artist || null, source: prof.source, license: prof.license || null, file: prof.file, trackSeconds: prof.duration, start: mu.start, end: +Math.min(mu.start + videoSec, prof.duration || 0).toFixed(3), usedSeconds: +Math.min(videoSec, avail).toFixed(3), videoSeconds: +videoSec.toFixed(3), volume: mu.volume, fadeIn: mu.fadeIn, fadeOut: mu.fadeOut, short: avail < videoSec ? mu.short : 'not needed', ducking: '-7 dB bed, -13 dB under the voice', at: now() };
+    } else if (!mu && p.audio.musicFile) {
       const m = path.join(dir, 'audio', path.basename(p.audio.musicFile));
       if (!fs.existsSync(m)) throw new Error('The music file is missing from the project audio folder.');
       await exec(job, 'ffmpeg', ['-y', '-v', 'error', '-i', m, '-ac', '2', '-ar', '48000', path.join(dir, 'audio', 'music.wav')]);
       args.push('--music', path.join(dir, 'audio', 'music.wav'));
+      info = { enabled: true, legacy: true, file: p.audio.musicFile, short: 'loop', at: now() };
     }
     await exec(job, PY, args, { cwd: dir });
-    await exec(job, 'ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'audio', 'mix_raw.wav'), '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-ar', '48000', path.join(dir, 'audio', 'mix.wav')]);
-    return { mix: 'audio/mix.wav', music: p.audio.musicFile || null };
+    const master = (i, o) => exec(job, 'ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'audio', i), '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11', '-ar', '48000', path.join(dir, 'audio', o)]); // loudness + true-peak limit
+    await master('mix_raw.wav', 'mix.wav');
+    if (used) await master('mix_nomusic_raw.wav', 'mix_nomusic.wav'); else fs.rmSync(path.join(dir, 'audio', 'mix_nomusic.wav'), { force: true });
+    writeJSON(path.join(dir, 'audio', 'music-used.json'), info || { enabled: false, at: now() });
+    return { mix: 'audio/mix.wav', music: info ? `${info.title || info.file} (${info.short})` : null };
   },
   async frames(job, p, dir) {
     const plan = readJSON(path.join(dir, 'src', 'bx', 'plan.json'), null);
@@ -310,8 +339,10 @@ const STEP_FN = {
     const marker = path.join(fdir, '.render.json');
     const prev = readJSON(marker, null);
     const planStamp = fs.statSync(path.join(dir, 'src', 'bx', 'plan.json')).mtimeMs;
-    if (!prev || prev.preset !== p.output.preset || prev.plan !== planStamp) { fs.rmSync(fdir, { recursive: true, force: true }); fs.mkdirSync(fdir, { recursive: true }); }
-    writeJSON(marker, { preset: p.output.preset, plan: planStamp });
+    // frames are reused only for the same plan, preset AND renderer code (a renderer fix never keeps stale frames)
+    const codeStamp = crypto.createHash('sha1').update(fs.readdirSync(path.join(dir, 'src', 'bx')).filter((f) => /\.(ts|tsx)$/.test(f)).sort().map((f) => fs.readFileSync(path.join(dir, 'src', 'bx', f))).join('\n')).digest('hex');
+    if (!prev || prev.preset !== p.output.preset || prev.plan !== planStamp || prev.code !== codeStamp) { fs.rmSync(fdir, { recursive: true, force: true }); fs.mkdirSync(fdir, { recursive: true }); }
+    writeJSON(marker, { preset: p.output.preset, plan: planStamp, code: codeStamp });
     const have = frameFiles(fdir);
     let start = 0;
     while (have.includes(start)) start++;
@@ -393,6 +424,10 @@ const STEP_FN = {
     add('visual', 'Frozen spans (>= 12 frames)', fr && !fr[3].trim(), fr?.[3] || 'none', false);
     const pops = (report.match(/POPS .*?: \[(.*?)\]/) || [])[1] || '';
     add('visual', 'Flicker / unplanned pops', !pops.trim(), pops || 'none', false);
+    // black outlines: the render used the locked no-outline renderer (style + the project's renderer code)
+    const kitSrc = (() => { try { return fs.readFileSync(path.join(dir, 'src', 'bx', 'kit.ts'), 'utf8'); } catch { return ''; } })();
+    const noOutline = plan.style?.outline === 0 && plan.style?.material === 'polished' && /characterOutlines: false/.test(kitSrc) && /export const ink = \(m: THREE\.Mesh[^)]*\) => m;/.test(kitSrc);
+    add('visual', 'No black character outlines', noOutline, noOutline ? 'locked no-outline renderer (outline 0, polished materials)' : `outline ${plan.style?.outline}, material ${plan.style?.material}, renderer ${/characterOutlines: false/.test(kitSrc) ? 'locked' : 'OLD COPY'}`);
     const capt = p.stages?.captions;
     add('captions', 'Safe zone', !!capt && capt.state !== 'failed', capt?.reach || '');
     const words = readJSON(path.join(dir, 'story', 'voice', 'words.json'), []);
@@ -414,7 +449,26 @@ const STEP_FN = {
     const entry = registerVersion(job.projectId, v); // verifies file, format, resolution, duration, full decode, QA
     if (process.env.BLOXSTASH_CLOUD === '1') { fs.rmSync(path.join(dir, 'out', 'frames'), { recursive: true, force: true }); log(job, 'online: deleted the frame sequence (final MP4, stills and reports are kept)'); }
     log(job, `registered in Download library: ${entry.id} (${entry.width}x${entry.height}, ${entry.duration}s, ${entry.size} bytes)`);
-    return { version: v, passed: true, fails: 0, warnings: checks.filter((c) => c.status === 'warn').length, download: entry.id };
+    // music record + the same video without background music (video stream copied, so frames are identical)
+    try {
+      const mi = readJSON(path.join(dir, 'audio', 'music-used.json'), { enabled: false });
+      writeJSON(path.join(vdir, 'music.json'), { ...mi, version: v });
+      if (mi.enabled && fs.existsSync(path.join(dir, 'audio', 'mix_nomusic.wav'))) {
+        await exec(job, 'ffmpeg', ['-y', '-v', 'error', '-i', path.join(vdir, 'captioned.mp4'), '-i', path.join(dir, 'audio', 'mix_nomusic.wav'), '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-t', (plan.totalFrames / plan.fps).toFixed(3), '-movflags', '+faststart', path.join(vdir, 'nomusic.mp4')]);
+        log(job, 'made nomusic.mp4 (same captioned video, narration + effects only)');
+      }
+    } catch (e) { log(job, `music extras failed (video kept): ${e.message}`); }
+    // automatic best-moment thumbnail from this video (a failure is reported separately; the video stays completed)
+    let thumb = null;
+    try {
+      const t = await analyzeThumbnail(job.projectId, v, { log: (l) => log(job, l) });
+      thumb = { frame: t.selected.frame, time: t.selected.time, shot: t.selected.shotId, score: t.selected.score };
+      updateRecord(job.projectId, (r) => { r.thumbnails = [...(r.thumbnails || []).filter((x) => x.version !== v), { version: v, at: now(), script: 'local-worker/py/thumbs.py (scan, grab, compose) + local-worker/thumbnail.js (story scoring)', source: `out/final/v${v}/clean.mp4`, ...thumb }]; });
+    } catch (e) {
+      log(job, `THUMBNAIL ERROR (video kept and completed): ${e.message}`);
+      const fp = getProject(job.projectId); const ver = (fp.versions || []).find((x) => x.v === v); if (ver) { ver.thumbError = e.message; saveProject(fp); }
+    }
+    return { version: v, passed: true, thumbnail: thumb, fails: 0, warnings: checks.filter((c) => c.status === 'warn').length, download: entry.id };
   },
 };
 
@@ -441,5 +495,22 @@ export function recover() {
     let changed = false;
     for (const j of all) if (['running', 'queued'].includes(j.state)) { j.state = 'interrupted'; changed = true; jobs.set(j.id, j); }
     if (changed) writeJSON(f, all);
+  }
+}
+
+// Queue numbers for the worker health/status endpoints (read from the live job map and the jobs.json files).
+export function queueStats() {
+  const all = new Map();
+  for (const d of fs.readdirSync(path.join(ENGINE, 'projects'))) for (const j of readJSON(path.join(ENGINE, 'projects', d, 'logs', 'jobs.json'), [])) all.set(j.id, j);
+  for (const [id, j] of jobs) all.set(id, j);
+  const n = { running: 0, queued: 0, failed: 0, interrupted: 0, done: 0, cancelled: 0, paused: 0 };
+  for (const j of all.values()) if (j.state in n) n[j.state]++;
+  return { ...n, active: running ? { id: running.id, projectId: running.projectId, step: running.step } : null, queueLength: queue.length };
+}
+// graceful stop: the running render's child process is stopped and the job saved as interrupted (Resume reuses frames)
+export function checkpointAll() {
+  for (const j of jobs.values()) if (['running', 'queued'].includes(j.state)) {
+    try { j.child?.kill(); } catch { /* already gone */ }
+    j.state = 'interrupted'; persist(j);
   }
 }

@@ -1,6 +1,8 @@
 # BloxStash
 
-Vite app on http://127.0.0.1:5177 (`npm run dev`) plus the local video worker on 127.0.0.1:5200 (`npm run worker`).
+Vite app on http://127.0.0.1:5177 (`npm run dev`, or double-click `start-bloxstash.bat`; `stop-bloxstash.bat` stops it).
+`npm run dev` also starts and watches the local video worker on 127.0.0.1:5200 (`server/worker-supervisor.js`: one worker,
+restart with backoff, no restart loop on startup errors, logs in `video-engine/logs/worker.log`, health at `/health`).
 Video engine docs: `video-engine/README.md`. Skill installation report: `docs/skills-report.md`.
 
 # MANDATORY BLOXSTASH VIDEO PRODUCTION SKILLS
@@ -54,10 +56,35 @@ Do not create a second video-generation architecture.
   the Skill and Read tools; the CLI's event stream is the evidence of which skills and references were loaded. A script
   without roblox-in-this-town evidence is rejected.
 - `local-worker/pipeline.js`: the roblox-reels `scripts/build.sh` chain as worker steps
-  (voice -> words -> plan -> stills -> sound -> frames -> encode -> captions -> QA -> Download Center).
+  (voice -> words -> plan -> stills -> sound -> frames -> encode -> captions -> QA -> Download Center -> automatic
+  best-moment thumbnail from the clean MP4, `local-worker/thumbnail.js` + `py/thumbs.py`; a thumbnail failure never
+  touches the video). Optional background music (`local-worker/music.js`): a file the user uploads, chosen YES/NO per
+  video (default NO), cut at the video's last sample by `py/mix_project.py`; a no-music MP4 is offered too.
+- AI providers (`local-worker/ai-providers.js`, `anthropic-provider.js`): OpenAI, Groq, Gemini, Anthropic API with the
+  user's own keys; Claude Code is only an optional developer route, never required by the app.
   `captions.py` and `short_qa.py` run unchanged from `.claude/skills/roblox-reels/scripts/`; tts, words, mix and sheet
   run as Windows-safe project versions in `local-worker/py/` (see the README for each difference).
 - Template: `video-engine/templates/bloxstash-town/` (hat-town's machinery; visual preset Classic Roblox Story Cinematic).
+
+## V2 features (worker modules, all local; data in video-engine/)
+- Character look: `templates/bloxstash-town/src/bx/kit.ts` `surface()`/`toon()` = polished MeshStandardMaterial and NO ink
+  outlines by default (style `material: polished`, `outline: 0`; old toon + outlines = material `toon`, outline > 0).
+  `local-worker/style.js` `cleanStyle()` moves old snapshots (no `material`) to the new defaults. Preview and render share chars.ts.
+- Radar: `local-worker/radar.js` (YouTube Data API v3 with the user's key saved as provider `youtube` in Connect AI;
+  node:sqlite `video-engine/radar/radar.db`: videos, observations (BlockViral snapshots, deduplicated), channels,
+  search cache; monitoring of favorites/saved/compared). Growth only from real observations; score method in `SCORE_METHOD`.
+  `radar-brief.js` maps one video onto Video Maker fields with origins (source/inferred/default/edited). Tests:
+  BX_RADAR_TEST_DIR / BX_RADAR_TEST_API point it at a temp DB and a fixture server (never the real DB).
+- Schedule: `local-worker/schedule.js` (`video-engine/schedule.json`, UTC instant + IANA zone, default Asia/Jakarta);
+  `src/reels/schedule.js` (30-day default, Month/Week/Day/Agenda; Auto Post posts read live).
+- Home feed: `local-worker/home.js` (real project thumbnails: final > extracted once > still preview > none).
+- Remake: `local-worker/remake.js` + `py/remake_frames.py` (best frame from real frames, cached; manual choice kept;
+  spoken hook via faster-whisper small.en); data in `video-engine/remake/`.
+- Character from image: `local-worker/chargen.js` + `py/char_from_image.py` (vision provider if one can see images,
+  else pixel measurement) -> a Look for the same CharacterFactory; images in `video-engine/char-images/`.
+- Skills hub: `local-worker/skill-hub.js` (any number of skills from GitHub via git, partial + sparse clone, validated
+  against Claude Code's SKILL.md rules; conflicts never overwrite; uninstall/replace move folders to .claude/skills-backup;
+  the three production skills can't be replaced, disabled or uninstalled).
 
 ## Permanent production settings
 Engine roblox-reels · story skill roblox-in-this-town · caption skill captions · Roblox Studio disabled ·

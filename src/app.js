@@ -23,6 +23,11 @@ import { reelsPage, mountReels, unmountReels } from './reels/reels.js';
 import { skillsPage, mountSkills, unmountSkills } from './reels/skills.js';
 import { downloadPage, mountDownload, unmountDownload } from './reels/download.js';
 import { autoPostPage, mountAutoPost, unmountAutoPost, decorateSchedule } from './reels/autopost.js';
+import { mountReelVideos } from './reels/thumb.js';
+import { radarPage2, mountRadar, unmountRadar } from './reels/radar.js';
+import { schedulePage2, mountSchedule, unmountSchedule } from './reels/schedule.js';
+import { mountHomeFeed } from './reels/home.js';
+import { remakePage2, mountRemake, unmountRemake } from './reels/remake.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -277,7 +282,7 @@ function updateChrome() {
     videos: ['My Videos', 'Recorded and generated videos on this device.'],
     characters: ['Characters', 'Your Roblox story characters: the library every video uses.'],
     worlds: ['Worlds', 'Bright toy sets for every story.'],
-    schedule: ['Schedule', 'Plan a week of uploads.'],
+    schedule: ['Schedule', 'Your content calendar: 30 days at a glance.'],
     connect: ['Connect AI', 'Your AI keys, kept encrypted by the local worker and tested for real.'],
     settings: ['Settings', 'Device, storage and AI preferences.'],
   };
@@ -307,25 +312,30 @@ function render() {
     unmountDownload();
     unmountAutoPost();
     unmountSkills();
+    unmountRadar(); unmountSchedule(); unmountRemake();
     document.body.classList.toggle('reels-mode', page === 'reels');
     closeModal();
     document.body.classList.remove('studio-mode');
     const pages = {
-      home: homePage, radar: radarPage, feed: feedPage, create: createPage,
-      remake: remakePage, videos: videosPage, characters: charactersEnginePage,
-      worlds: worldsPage, schedule: schedulePage, skills: skillsPage, reels: reelsPage, download: downloadPage, autopost: autoPostPage, connect: connectAIPage, settings: settingsPage,
+      home: homePage, radar: radarPage2, feed: feedPage, create: createPage,
+      remake: remakePage2, videos: videosPage, characters: charactersEnginePage,
+      worlds: worldsPage, schedule: schedulePage2, skills: skillsPage, reels: reelsPage, download: downloadPage, autopost: autoPostPage, connect: connectAIPage, settings: settingsPage,
     };
     pageEl.innerHTML = (pages[page] || homePage)();
     if (page === 'create') { const c = activeCreate(); const fresh = c.sendTo3D && Date.now() - c.sendTo3D < 600000; mountCreate($('#crRoot'), appUI(), fresh ? { title: c.title, prompt: c.prompt, source: c.source || 'another page' } : {}); if (fresh) { c.sendTo3D = 0; saveDraft(); } }
-    if (page === 'remake') updateRemakeUI();
+    if (page === 'remake') mountRemake($('#rmRoot'), appUI());
+    if (page === 'radar') mountRadar($('#rdRoot'), appUI());
+    if (page === 'schedule') mountSchedule($('#scRoot'), appUI());
+    if (page === 'home') mountHomeFeed($('#homeFeed'), appUI());
     if (page === 'skills') mountSkills($('#skRoot'), appUI());
     if (page === 'connect') mountConnect($('#caRoot'), appUI());
     if (page === 'characters') mountCharacters($('#chRoot'), appUI());
     if (page === 'settings' && window.BX_CLOUD) mountMembers($('#membersRoot'), appUI());
     if (page === 'reels') mountReels($('#vmRoot'), appUI());
     if (page === 'download') mountDownload($('#dlRoot'), appUI());
+    if (page === 'videos') mountReelVideos($('#mvReels'), appUI());
     if (page === 'autopost') mountAutoPost($('#apRoot'), appUI());
-    if (page === 'schedule') decorateSchedule($('#page'), appUI());
+
   } catch (error) {
     pageEl.innerHTML = `<div class="card error-card"><h2>Something went wrong</h2><p>${esc(error?.message || 'Unknown error')}</p><button class="btn" onclick="BV.go('#/home')">Back to Home</button></div>`;
   }
@@ -386,9 +396,7 @@ function radarCard(item) {
 // ------------------------------------------------------------------ pages
 function homePage() {
   const videos = read('myVideos', []);
-  const radar = read('radarIdeas', []);
-  const feed = ensure('feedData', () => generateFeed(18)).filter((f) => !state.search || (f.title + f.niche).toLowerCase().includes(state.search));
-  const top = radar.slice().sort((a, b) => b.score - a.score)[0];
+
   return `
   <section class="hero">
     <div>
@@ -405,18 +413,17 @@ function homePage() {
   </section>
   <div class="stats-grid">
     <div class="stat card"><strong>${videos.length}</strong><span>Videos made</span></div>
-    <div class="stat card"><strong>${radar.length}</strong><span>Radar ideas</span></div>
+    <div class="stat card"><strong id="homeProjects">…</strong><span>Projects</span></div>
     <div class="stat card"><strong>${ensure('feedData', () => generateFeed(18)).length}</strong><span>Feed stories</span></div>
     <div class="stat card"><strong>${allCharacters().length}</strong><span>Characters</span></div>
   </div>
   <div class="home-grid">
     <div class="card radar-alert">
-      <span class="eyebrow">RADAR ALERT</span>
-      <h3>${esc(top?.title || 'Radar is idle')}</h3>
-      <p>${top ? `Score ${top.score} · +${top.spike}% spike · ${esc(top.niche)}` : 'Run a scan to find this week’s blocky hook.'}</p>
+      <span class="eyebrow">RADAR</span>
+      <h3>Real viral videos, any period</h3>
+      <p>Search YouTube from the last 24 hours to All Time, follow growth over time and send a trend to Video Maker.</p>
       <div class="row wrap">
         <button class="btn small" onclick="BV.go('#/radar')">Open Radar</button>
-        ${top ? `<button class="btn tiny ghost" onclick="BV.radarToCreate('${top.id}')">Make it</button>` : ''}
       </div>
     </div>
     <div class="card quick-card">
@@ -429,8 +436,8 @@ function homePage() {
       </div>
     </div>
   </div>
-  <div class="section-head"><h3>Trending in your feed</h3><a href="#/feed">See all →</a></div>
-  <div class="video-grid">${(feed ?? []).slice(0, 8).map(feedCard).join('')}</div>`;
+  <div class="section-head"><h3>Trending in your feed</h3><a href="#/videos">See all →</a></div>
+  <div id="homeFeed" class="video-grid"><div class="card">Loading your videos…</div></div>`;
 }
 
 function radarPage() {
@@ -500,9 +507,9 @@ function updateRemakeUI() {
 function videosPage() {
   const videos = read('myVideos', []);
   if (!videos.length) {
-    return `<div class="empty card"><h3>No videos yet</h3><p>Generate a story or record a preview, then save it here.</p><button class="btn" onclick="BV.go('#/create')">Create your first video</button></div>`;
+    return `<div id="mvReels"></div><div class="empty card"><h3>No videos yet</h3><p>Generate a story or record a preview, then save it here.</p><button class="btn" onclick="BV.go('#/create')">Create your first video</button></div>`;
   }
-  return `<div class="video-grid">${videos.map((v) => `
+  return `<div id="mvReels"></div><div class="video-grid">${videos.map((v) => `
     <article class="v-card">
       <div class="v-thumb"><img src="${v.imageUrl || poster(v.id, v.title)}" alt="" /><span class="badge ${v.status === 'Done' ? 'rising' : ''}">${esc(v.status)}</span></div>
       <div class="v-body">

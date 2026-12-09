@@ -1,5 +1,7 @@
-// Connect AI (server side since 2026-12-08): keys are sent once to the local worker, stored encrypted there and never
-// returned to the browser. "Connected" is shown only after a real request to the provider succeeded (Test connection).
+// Connect AI: BloxStash's own AI runtime (no Claude Code, no subscription). Keys are sent once to the local worker,
+// stored encrypted there and never returned to the browser. "Connected" appears only after a real request to the
+// provider succeeded (Test Connection). Model lists come from each provider's own API. Test Generation sends the
+// prompt you type to the provider and shows its real answer.
 // Keys found in this browser's old localStorage store are moved to the worker once and then removed from the browser.
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function api(path, { method = 'GET', body } = {}) {
@@ -9,18 +11,31 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 const INFO = {
-  openai: { name: 'OpenAI', does: 'Story writing for Video Maker (with the roblox-in-this-town and roblox-reels skill files) and captions.', placeholder: 'sk-...', url: 'https://platform.openai.com/api-keys', model: 'gpt-4o-mini' },
-  groq: { name: 'Groq', does: 'Fast story drafts on open models (same skill files).', placeholder: 'gsk_...', url: 'https://console.groq.com/keys', model: 'llama-3.3-70b-versatile' },
-  gemini: { name: 'Google Gemini', does: 'Story writing with Gemini (same skill files).', placeholder: 'AIza...', url: 'https://aistudio.google.com/app/apikey', model: 'gemini-2.0-flash' },
+  openai: { name: 'OpenAI', does: 'Story writing with the roblox-in-this-town and roblox-reels skill files; Auto Post captions.', placeholder: 'sk-...', url: 'https://platform.openai.com/api-keys', text: true },
+  groq: { name: 'Groq', does: 'Fast story drafts on open models (same skill files). Has a free tier.', placeholder: 'gsk_...', url: 'https://console.groq.com/keys', text: true },
+  gemini: { name: 'Google Gemini', does: 'Story writing with Gemini (same skill files). Has a free tier.', placeholder: 'AIza...', url: 'https://aistudio.google.com/app/apikey', text: true },
+  anthropic: { name: 'Anthropic API', does: 'Story writing with Claude through your own Anthropic API key (same skill files). A Claude.ai or Claude Code subscription is not used and does not work here.', placeholder: 'sk-ant-...', url: 'https://console.anthropic.com/settings/keys', text: true },
+  youtube: { name: 'YouTube Data API (Radar)', does: 'Real viral-video search for Radar: dates, views, likes, comments, channels and real thumbnails. Free (10,000 units a day, no billing needed): Google Cloud → enable "YouTube Data API v3" → Credentials → API key.', placeholder: 'AIza...', url: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com' },
   elevenlabs: { name: 'ElevenLabs', does: 'Narration voice for the Roblox Reels engine (when a project picks ElevenLabs).', placeholder: 'xi-... / sk_...', url: 'https://elevenlabs.io/app/settings/api-keys' },
 };
-const LABEL = { connected: 'Connected ✓', failed: 'Failed ✕', untested: 'Saved, not tested', none: 'Not connected' };
+const LABEL = { connected: 'CONNECTED', failed: 'NOT CONNECTED', untested: 'Saved, not tested', none: 'Not configured' };
+const KIND = { auth: 'Authentication failed', forbidden: 'Not allowed', not_found: 'Model unavailable', rate_limit: 'Rate limited', unreachable: 'Provider offline / unreachable', timeout: 'Timed out', provider_error: 'Provider error', invalid_response: 'Invalid response', not_configured: 'Not configured' };
+const FIX = {
+  auth: 'Create a new key on the provider site, paste it here, Save, then Test Connection.',
+  forbidden: 'Check the key\'s permissions, project or billing plan on the provider site.',
+  not_found: 'Press Refresh Models and pick a model from the list.',
+  rate_limit: 'Wait a minute, or raise the provider quota / BloxStash daily limit.',
+  unreachable: 'Check the internet connection, firewall or proxy; check the API endpoint if you changed it.',
+  timeout: 'Retry; the provider may be busy.',
+  provider_error: 'The provider has a problem right now: retry later.',
+  invalid_response: 'Check the endpoint and model; retry.',
+};
 let A = null;
 export const connectAIPage = () => '<div id="caRoot" class="rx"><div class="card">Reading AI connections from the local worker…</div></div>';
 export function unmountConnect() { A = null; }
 
 export async function mountConnect(root, ui) {
-  A = { root, ui, busy: {} };
+  A = { root, ui, busy: {}, models: {}, results: {}, gen: null };
   root.addEventListener('click', onClick);
   await migrateBrowserKeys();
   await load();
@@ -36,40 +51,61 @@ async function migrateBrowserKeys() {
   if (moved.length) A.ui.toast(`Moved ${moved.join(', ')} key(s) from browser storage to the worker (encrypted) and removed them from the browser`);
 }
 async function load() {
-  try { A.data = await api('/api/ai/providers'); } catch (e) {
-    A.root.innerHTML = `<div class="card error-card"><h2>Video worker not reachable</h2><p>${esc(e.message)}</p><pre>npm run worker</pre><p class="fine">AI keys are kept by the worker, so it must run to change them.</p></div>`;
+  try { [A.data, A.status] = await Promise.all([api('/api/ai/providers'), api('/api/ai/status')]); } catch (e) {
+    if (!A) return;
+    A.root.innerHTML = `<div class="card error-card"><h2>AI settings unavailable</h2><p>${esc(e.message)}</p><p class="fine">AI keys are kept by the BloxStash video worker. The app starts it automatically; open Auto Post for its status and the Start / Restart buttons.</p></div>`;
     return;
   }
   draw();
 }
+const ok = (x) => `<span class="badge ${x ? 'ok' : 'bad'}">${x ? 'Ready' : 'Not ready'}</span>`;
 function draw() {
   if (!A) return;
-  const { providers, encryption, routes } = A.data;
-  const cli = routes.cli;
+  const { providers, encryption } = A.data, S = A.status;
+  const saved = Object.keys(INFO).filter((id) => INFO[id].text && providers[id]?.saved);
+  const g = A.gen;
   A.root.innerHTML = `
-  <div class="card"><h2>Connect AI</h2>
-    <p class="fine">Keys are stored by the local worker, encrypted (AES-256-GCM, key from ${esc(encryption)}), and never sent back to the browser, logs or error messages. "Connected" appears only after Test connection made a real request to the provider.</p></div>
-  <div class="card"><h3>Story writer routes</h3>
-    <p><span class="badge ${cli.ready ? 'ok' : 'bad'}">Claude Code skills: ${cli.ready ? 'ready' : 'not available'}</span> ${cli.version ? `<span class="fine">${esc(cli.version)}</span>` : ''}</p>
-    ${cli.ready ? '<p class="fine">The worker runs Claude Code headless; it loads roblox-in-this-town and roblox-reels itself.</p>' : `<p class="callout bad">${esc(cli.problem)}</p>`}
-    <p class="fine">With a Connect AI text provider below, the worker gives the installed skill files to that provider instead. Video Maker picks Claude Code when it is ready, otherwise a connected provider.</p></div>
-  <div class="provider-grid">${Object.entries(INFO).map(([id, p]) => {
-    const s = providers[id];
-    const st = s?.status?.state || (s?.saved ? 'untested' : 'none');
-    return `<article class="card provider-card">
-      <div class="provider-head"><div><h3>${esc(p.name)}</h3><p>${esc(p.does)}</p></div>
-        <span class="badge ${st === 'connected' ? 'ok' : st === 'failed' ? 'bad' : 'warn'}">${LABEL[st] || st}</span></div>
-      <div class="key-row"><input data-key="${id}" type="password" autocomplete="off" spellcheck="false" placeholder="${s?.saved ? 'saved, ends in ' + esc(s.last4) + ' (type to replace)' : esc(p.placeholder)}"></div>
-      ${p.model ? `<label class="field"><span>Model</span><input data-model="${id}" value="${esc(s?.model || p.model)}"></label>` : ''}
-      ${['openai', 'groq'].includes(id) ? `<label class="field"><span>API endpoint (optional, OpenAI-compatible)</span><input data-base="${id}" value="${esc(s?.base || '')}" placeholder="default: official endpoint"></label>` : ''}
-      <div class="row wrap">
-        <button class="btn small" data-a="save" data-id="${id}">Save</button>
-        <button class="btn small ghost" data-a="test" data-id="${id}" ${s?.saved ? '' : 'disabled'}>${A.busy[id] ? 'Testing…' : 'Test connection'}</button>
-        <button class="btn small danger" data-a="del" data-id="${id}" ${s?.saved ? '' : 'disabled'}>Delete key</button>
-        <a class="fine" href="${p.url}" target="_blank" rel="noopener noreferrer">Get a key →</a></div>
-      ${s?.status?.detail ? `<p class="fine ${st === 'failed' ? 'bad-t' : ''}">${esc(s.status.detail)}${s.status.at ? ` · ${new Date(s.status.at).toLocaleString()}` : ''}</p>` : ''}
-    </article>`;
-  }).join('')}</div>`;
+  <div class="card"><h2>BLOXSTASH AI STATUS</h2>
+    <table class="rx-table">${[['Skill Pack', S.skillPack], ['AI Provider', S.aiProvider], ['Story Generator', S.storyGenerator], ['Character Generator', S.characterGenerator], ['3D Renderer', S.renderer], ['Caption Engine', S.captions], ['Video Worker', S.worker]].map(([l, x]) => `<tr><td><b>${l}</b></td><td>${ok(x.ok)}</td><td class="fine">${esc(x.detail)}</td></tr>`).join('')}</table>
+    <p class="fine">BloxStash writes stories with the provider you connect here: the worker gives it the installed roblox-in-this-town and roblox-reels skill files as rules. Claude Code is not needed (${esc(S.claudeCode.detail)}). Keys are stored encrypted by the local worker (AES-256-GCM, key from ${esc(encryption)}) and never sent back to the browser, logs or error messages.</p></div>
+  <div class="provider-grid">${Object.entries(INFO).map(([id, p]) => card(id, p, providers[id])).join('')}</div>
+  <div class="card"><h3>Test Generation</h3>
+    <p class="fine">Sends your prompt to the provider and shows its real answer, time, model and tokens. One small request (at most 700 output tokens).</p>
+    <div class="row wrap"><select id="caGenProv">${saved.map((id) => `<option value="${id}" ${providers[id]?.isDefault ? 'selected' : ''}>${esc(INFO[id].name)}</option>`).join('') || '<option value="">No provider saved</option>'}</select>
+      <input id="caGenModel" placeholder="model (empty = saved model)" style="min-width:220px"></div>
+    <textarea id="caGenPrompt" rows="3" style="width:100%">${esc(A.genPrompt || 'Write a three-sentence original story about a blocky Roblox character who discovers a secret in their town.')}</textarea>
+    <div class="row wrap"><button class="btn small" data-a="gen" ${saved.length && !A.busy.gen ? '' : 'disabled'}>${A.busy.gen ? 'Waiting for the provider…' : 'TEST GENERATION'}</button></div>
+    ${g ? (g.ok ? `<div class="callout ok"><b>Response received</b> · ${esc(g.provider)} · model ${esc(g.model)} · ${g.ms} ms · tokens in ${g.usage?.input ?? '?'} / out ${g.usage?.output ?? '?'}<pre class="ca-out">${esc(g.text)}</pre></div>`
+      : `<div class="callout bad"><b>Generation failed</b> · ${esc(g.provider)} · ${esc(KIND[g.kind] || g.kind)}${g.status ? ` · HTTP ${g.status}` : ''}<p>${esc(g.error)}</p><p class="fine">${esc(FIX[g.kind] || '')}</p></div>`) : ''}
+  </div>`;
+}
+function card(id, p, s) {
+  const st = s?.status?.state || (s?.saved ? 'untested' : 'none');
+  const r = A.results[id];
+  const models = A.models[id];
+  const u = s?.usage;
+  const today = new Date().toISOString().slice(0, 10);
+  return `<article class="card provider-card">
+    <div class="provider-head"><div><h3>${esc(p.name)} ${s?.isDefault ? '<span class="badge ok">Default</span>' : ''}</h3><p>${esc(p.does)}</p></div>
+      <span class="badge ${st === 'connected' ? 'ok' : st === 'failed' ? 'bad' : 'warn'}">${LABEL[st] || st}</span></div>
+    <label class="field"><span>API key</span><input data-key="${id}" type="password" autocomplete="off" spellcheck="false" placeholder="${s?.saved ? `saved: ${esc(p.placeholder.split('.')[0].split(' ')[0])}••••••••${esc(s.last4)} (type to replace)` : esc(p.placeholder)}"></label>
+    ${p.text ? `<label class="field"><span>Model</span><input data-model="${id}" list="caModels-${id}" value="${esc(s?.model || A.data.text[id]?.model || '')}"><datalist id="caModels-${id}">${(models?.list || []).filter((m) => m.chat).map((m) => `<option value="${esc(m.id)}">${esc(m.name || '')}</option>`).join('')}</datalist></label>
+      ${models?.list ? `<p class="fine">${models.list.filter((m) => m.chat).length} models available to this key (from ${esc(p.name)}, ${new Date(models.at).toLocaleTimeString()}). Pick one or type a model the provider supports.</p>` : models?.error ? `<p class="fine bad-t">Model list: ${esc(models.error)}</p>` : ''}` : ''}
+    ${['openai', 'groq'].includes(id) ? `<label class="field"><span>API endpoint (optional, OpenAI-compatible)</span><input data-base="${id}" value="${esc(s?.base || '')}" placeholder="default: ${esc(A.data.text[id]?.base || '')}"></label>` : ''}
+    ${p.text && s?.saved ? `<label class="field"><span>Daily limit (requests; 0 = no limit)</span><input data-limit="${id}" type="number" min="0" value="${s.dailyLimit ?? A.status.dailyLimitDefault}" style="max-width:120px"></label>
+      <p class="fine">Usage: ${u ? `${u.day === today ? u.dayRequests || 0 : 0} requests today · ${u.requests} in total · ${u.input} input / ${u.output} output tokens${u.last ? ` · last ${new Date(u.last).toLocaleString()}` : ''}` : 'no requests yet'}. Costs are billed by ${esc(p.name)} to your key.</p>` : ''}
+    <div class="row wrap">
+      <button class="btn small" data-a="save" data-id="${id}">Save Configuration</button>
+      <button class="btn small ghost" data-a="test" data-id="${id}" ${s?.saved ? '' : 'disabled'}>${A.busy[id] ? 'Testing…' : 'Test Connection'}</button>
+      ${p.text ? `<button class="btn small ghost" data-a="models" data-id="${id}" ${s?.saved ? '' : 'disabled'}>Refresh Models</button>
+      <button class="btn small ghost" data-a="default" data-id="${id}" ${s?.saved && !s.isDefault ? '' : 'disabled'}>Set Default Provider</button>` : ''}
+      <button class="btn small danger" data-a="del" data-id="${id}" ${s?.saved ? '' : 'disabled'}>Disconnect Provider</button>
+      <a class="fine" href="${p.url}" target="_blank" rel="noopener noreferrer">Get a key →</a></div>
+    ${r ? `<pre class="ca-result ${r.state === 'connected' ? 'ok' : 'bad'}">${r.state === 'connected'
+      ? `CONNECTION SUCCESSFUL\nProvider: ${esc(p.name)}\nModel: ${esc(r.model || s?.model || '')}\nAuthentication: Valid\nResponse: Received (${esc(r.detail)})\nLatency: ${r.ms} ms`
+      : `CONNECTION FAILED\nProvider: ${esc(p.name)}\nProblem: ${esc(KIND[r.kind] || r.kind)}: ${esc(r.detail)}\nSuggested Fix: ${esc(FIX[r.kind] || 'Check the key and model, then retry.')}`}</pre>`
+      : s?.status?.detail ? `<p class="fine ${st === 'failed' ? 'bad-t' : ''}">Last test: ${esc(s.status.detail)}${s.status.at ? ` · ${new Date(s.status.at).toLocaleString()}` : ''}</p>` : ''}
+  </article>`;
 }
 async function onClick(e) {
   const b = e.target.closest('[data-a]');
@@ -78,20 +114,33 @@ async function onClick(e) {
   const val = (sel) => A.root.querySelector(sel)?.value?.trim() || '';
   try {
     if (b.dataset.a === 'save') {
-      const key = val(`[data-key="${id}"]`), model = val(`[data-model="${id}"]`), baseEl = A.root.querySelector(`[data-base="${id}"]`);
-      if (!key && !model && !baseEl) return A.ui.toast('Type a key first');
-      await api(`/api/ai/providers/${id}`, { method: 'PUT', body: { ...(key ? { key } : {}), ...(model ? { model } : {}), ...(baseEl ? { base: baseEl.value.trim() } : {}) } });
-      A.ui.toast(key ? 'Key saved on the worker (encrypted). Press Test connection.' : 'Model saved');
+      const key = val(`[data-key="${id}"]`), model = val(`[data-model="${id}"]`), baseEl = A.root.querySelector(`[data-base="${id}"]`), lim = A.root.querySelector(`[data-limit="${id}"]`);
+      if (!key && !A.data.providers[id]?.saved) return A.ui.toast('Paste the API key first');
+      await api(`/api/ai/providers/${id}`, { method: 'PUT', body: { ...(key ? { key } : {}), ...(model ? { model } : {}), ...(baseEl ? { base: baseEl.value.trim() } : {}), ...(lim ? { dailyLimit: lim.value } : {}) } });
+      A.ui.toast(key ? 'Saved on the worker (encrypted). Now press Test Connection.' : 'Configuration saved');
+      delete A.results[id];
     } else if (b.dataset.a === 'test') {
       A.busy[id] = true; draw();
-      const r = await api(`/api/ai/providers/${id}/test`, { method: 'POST', body: { model: val(`[data-model="${id}"]`) || undefined } });
-      A.busy[id] = false;
-      A.ui.toast(r.state === 'connected' ? `Connected: ${r.detail}` : `Not connected: ${r.detail}`);
+      const model = val(`[data-model="${id}"]`) || undefined;
+      const r = await api(`/api/ai/providers/${id}/test`, { method: 'POST', body: { model } });
+      A.busy[id] = false; A.results[id] = { ...r, model };
+    } else if (b.dataset.a === 'models') {
+      try { const r = await api(`/api/ai/providers/${id}/models`); A.models[id] = { list: r.models, at: r.at }; }
+      catch (err) { A.models[id] = { error: err.message }; }
+    } else if (b.dataset.a === 'default') {
+      await api(`/api/ai/providers/${id}`, { method: 'PUT', body: { isDefault: true } });
+      A.ui.toast(`${INFO[id].name} is now the default story provider`);
     } else if (b.dataset.a === 'del') {
-      if (!confirm(`Delete the saved ${INFO[id].name} key from the worker?`)) return;
+      if (!confirm(`Disconnect ${INFO[id].name}? The saved key is deleted from this PC's worker.`)) return;
       await api(`/api/ai/providers/${id}`, { method: 'DELETE' });
-      A.ui.toast('Key deleted');
+      delete A.results[id]; delete A.models[id];
+      A.ui.toast('Provider disconnected; key deleted');
+    } else if (b.dataset.a === 'gen') {
+      const provider = val('#caGenProv'), prompt = val('#caGenPrompt'), model = val('#caGenModel');
+      A.genPrompt = prompt; A.busy.gen = true; A.gen = null; draw();
+      try { A.gen = await api('/api/ai/test-generation', { method: 'POST', body: { provider, prompt, ...(model ? { model } : {}) } }); }
+      finally { A.busy.gen = false; }
     }
-  } catch (err) { A.busy[id] = false; A.ui.toast(err.message); }
+  } catch (err) { A.busy[id] = false; A.busy.gen = false; A.ui.toast(err.message); }
   await load();
 }

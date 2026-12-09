@@ -4,7 +4,8 @@
 // a real 3D cobblestone plaza (instanced stones over a mortar bed, not a flat picture), warm sun with strong
 // shadows. Layout and cast come from data; helpers follow hat-town/src/hat/world.ts.
 import * as THREE from "three";
-import { box, toon, sign, canvasTex, ink, rng, STYLE, setStyle, tint, RAMP } from "./kit";
+import { StoryObjects } from "./objects";
+import { box, toon, surface, sign, canvasTex, ink, rng, STYLE, setStyle, tint, RAMP } from "./kit";
 import { Char } from "./chars";
 import type { Plan, Building, Prop } from "./plan";
 
@@ -64,7 +65,7 @@ const cobbles = (root: THREE.Object3D, x0: number, x1: number, z0: number, z1: n
   }
   const geo = new THREE.BoxGeometry(1, 1, 1);
   geo.translate(0, 0.5, 0);
-  const mat = new THREE.MeshToonMaterial({ color: "#ffffff", gradientMap: RAMP });
+  const mat = surface({ rough: 0.9 });
   const mesh = new THREE.InstancedMesh(geo, mat, items.length);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   items.forEach((s, i) => {
@@ -257,6 +258,7 @@ export class World {
   root = new THREE.Group();
   cast: Record<string, Char> = {};
   extras: Char[] = [];
+  objects!: StoryObjects;
   constructor(public plan: Plan) {
     setStyle(plan.style); // preset knobs before any material is made
     const R = this.root, W = plan.world;
@@ -274,7 +276,12 @@ export class World {
     const sc = sun.shadow.camera; sc.left = -55; sc.right = 55; sc.top = 60; sc.bottom = -45; sc.near = 1; sc.far = 200;
     sun.shadow.bias = -0.0012; sun.shadow.normalBias = 0.07; // no acne streaks on flat shirts
     R.add(sun); R.add(sun.target);
-    const gm = new THREE.MeshToonMaterial({ map: groundTex(W.ground), gradientMap: RAMP });
+    if (STYLE.material !== "toon") {
+      // polished look: a soft cool rim from behind separates avatars from the buildings (no shadows, no outlines)
+      const rim = new THREE.DirectionalLight("#cfe0ff", 0.9); rim.position.set(30, 28, -40); R.add(rim);
+      R.add(new THREE.HemisphereLight("#ffffff", "#e8d2b4", 0.25)); // a little more skin and cloth fill than the toon ramp needed
+    }
+    const gm = STYLE.material === "toon" ? new THREE.MeshToonMaterial({ map: groundTex(W.ground), gradientMap: RAMP }) : new THREE.MeshStandardMaterial({ map: groundTex(W.ground), roughness: 0.92, metalness: 0 });
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), gm);
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; R.add(ground);
     if (W.layout === "street") {
@@ -306,5 +313,6 @@ export class World {
     (plan.props || []).forEach((p) => buildProp(R, p));
     plan.cast.forEach((c) => { const ch = new Char(c.look, 1); ch.setHat(0); this.cast[c.id] = ch; R.add(ch.root); });
     plan.extras.forEach((e) => { const ch = new Char(e.look, 1); ch.setHat(0); this.extras.push(ch); R.add(ch.root); });
+    this.objects = new StoryObjects(R, plan.objects || [], plan.interactions || []); // real 3D story objects (objects.ts)
   }
 }

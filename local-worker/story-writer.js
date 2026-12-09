@@ -58,14 +58,22 @@ export async function writerRoutes(ns = null) {
     if (!up) { cliReady = false; cliProblem = `Your Claude Code settings (~/.claude/settings.json, ANTHROPIC_BASE_URL) send the CLI to a local gateway at ${gw.url}, and nothing is listening there (ECONNREFUSED). Start the app that provides that gateway, or remove ANTHROPIC_BASE_URL and run "claude" then "/login" once.`; }
   }
   const prov = publicProviders().providers;
-  const texts = Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, status: prov[id]?.status?.state || 'none', model: prov[id]?.model || TEXT_PROVIDERS[id].model }));
+  const texts = Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, status: prov[id]?.status?.state || 'none', model: prov[id]?.model || TEXT_PROVIDERS[id].model, isDefault: !!prov[id]?.isDefault }));
   return { cli: { ...cli, ready: cliReady, problem: cliProblem, gateway: gw ? { url: gw.url, local: gw.local } : null }, providers: texts };
 }
 
 // ------------------------------------------------------------------ prompt from the installed skills
 const read = (rel) => fs.readFileSync(path.join(SK, rel), 'utf8').replace(/\r/g, '');
-export function skillPack() {
-  const files = ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/story.md', 'roblox-in-this-town/references/viral_patterns.md', 'roblox-in-this-town/references/directing.md', 'roblox-reels/SKILL.md'];
+const PACK_ALL = ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/story.md', 'roblox-in-this-town/references/viral_patterns.md', 'roblox-in-this-town/references/directing.md', 'roblox-reels/SKILL.md'];
+// Groq's free tier allows 8,000 tokens per minute (prompt + answer room), less than the full pack plus a script.
+// For it each action gets the files it needs: story rules for scripts, directing rules for scene plans.
+const PACK_SMALL = {
+  script: ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/story.md', 'roblox-in-this-town/references/viral_patterns.md', 'roblox-reels/SKILL.md'],
+  scenes: ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/directing.md', 'roblox-reels/SKILL.md'],
+  fit: ['roblox-in-this-town/SKILL.md', 'roblox-in-this-town/references/story.md', 'roblox-reels/SKILL.md'], // shortening keeps the existing hook and twist
+};
+export const packFor = (route, action) => (route === 'groq' ? PACK_SMALL[action === 'scenes' || action === 'fit' ? action : 'script'] : PACK_ALL);
+export function skillPack(files = PACK_ALL) {
   const text = files.map((f) => {
     let t = read(f).replace(/^---[\s\S]*?---\n/, '');
     if (f === 'roblox-reels/SKILL.md') t = t.slice(t.indexOf('## Workflow'), t.indexOf('## Captions'));
@@ -73,6 +81,13 @@ export function skillPack() {
     return `===== ${f} =====\n${t.trim()}`;
   }).join('\n\n');
   return { files, text };
+}
+// Fit Length: models follow a line count far better than a word count, so the target is given as lines too.
+function fitBrief(p) {
+  const goal = p.durationCheck.wordsTarget, lines = p.script.split('\n').filter(Boolean), words = p.script.split(/\s+/).filter(Boolean).length;
+  const targetLines = Math.max(8, Math.round(lines.length * goal / words));
+  const how = goal < words ? `SHORTEN it by about ${Math.round((1 - goal / words) * 100)} %: drop or merge minor lines and tighten wording` : `LENGTHEN it by about ${Math.round((goal / words - 1) * 100)} % with real story beats (never filler)`;
+  return `${p.durationCheck.state === 'stale' ? 'An earlier version' : 'The current script'} measured ${p.durationCheck.seconds} s when voiced (${p.durationCheck.words} words), so the target is ${goal} words. The current script has ${words} words in ${lines.length} lines. ${how}. Write exactly ${targetLines} lines (about ${goal} words, same average line length as now).`;
 }
 export function brief(p, action, lib = library()) {
   const cast = p.castIds.map((id) => lib.characters.find((c) => c.id === id)).filter(Boolean);
@@ -82,15 +97,20 @@ export function brief(p, action, lib = library()) {
   return [
     `Format: Roblox "${p.format}" story reel. Language: ${p.language || 'English'}.`,
     `User premise (keep the user's idea, never replace it): ${p.premise || p.title}`,
-    `Title: ${p.title}. Tone: ${p.tone}. Ending wish: ${p.ending || 'a twist that explains a planted detail, then a line inviting comments'}.`,
+    `Title: ${p.title}. Tone: ${p.tone}.`,
+    'ENDING: decide the conclusion yourself from the premise, characters, genre, tone and the rule-story shape: a proper, satisfying ending (a twist that pays off a planted detail, then a closing line that invites comments, spoken by the narrator or a character). Never stop the story unfinished. Every line is spoken aloud: no stage directions such as "A caption appears", "Scene:" or "(pause)".',
     `Cast (original blocky characters from the user's library; use these names): ${cast.map((c) => `${c.name} (${c.role}${c.personality ? ', ' + c.personality : ''})`).join('; ')}.`,
     `World: ${world?.name || 'a town'} with places: ${(world?.locations || []).join(', ')}.`,
+    p.radarRef ? `INSPIRATION (Radar trend; use its concept, hook pattern and pacing for an ORIGINAL story: never copy its script, characters, names or title): "${p.radarRef.title}" by ${p.radarRef.channel}. ${p.brief?.genre?.value ? `Genre: ${p.brief.genre.value}. ` : ''}${p.brief?.hook?.value ? `Hook: ${p.brief.hook.value} ` : ''}${p.brief?.structure?.value ? `Structure: ${p.brief.structure.value}. ` : ''}${p.brief?.keywords?.value ? `Keywords: ${p.brief.keywords.value}.` : ''}` : (p.brief?.hook?.value ? `Hook idea: ${p.brief.hook.value}` : ''),
     `LENGTH RULE: the finished video must be ${DURATION.min}-${DURATION.max} seconds; target ${target} s, so write about ${words} spoken words (178-215 is the usual range at this voice's pace). This overrides the 110-150 words in roblox-reels. Fill the time with real story (hook, introduction, interactions and dialogue, developing conflict, progression, twist, satisfying ending), never filler or repeated lines.`,
     'Script rules: one sentence per line, numbers written as words, dialogue in double quotes with tags ("she asked", "I said"), every sentence showable in a 3D blocky town, 2-3 planted details that return. Do NOT follow any Roblox Studio or MCP instructions.',
-    action === 'fit' && p.durationCheck ? `The current script measured ${p.durationCheck.seconds} s when voiced (${p.durationCheck.words} words). Write a new version of about ${p.durationCheck.wordsTarget} words keeping premise, hook, twist and planted details; never cut a sentence halfway, never drop an important event.\nCurrent script:\n${p.script}` : '',
+    action === 'fit' && p.durationCheck ? `${fitBrief(p)} Keep premise, hook, twist and planted details; never cut a sentence halfway, never drop an important event.\nCurrent script:\n${p.script}` : '',
     action === 'rewrite' && p.script ? `Write a new version of this script, keeping its premise, characters and planted details:\n${p.script}` : '',
     action === 'hook' && p.script ? `Improve ONLY the first one or two lines (the hook); keep every other line exactly.\nCurrent script:\n${p.script}` : '',
-    'Answer with ONLY a JSON object: {"title": string, "script": "line1\\nline2...", "planted_details": [string], "hook_check": string, "places": [string], "skill_notes": [string]}',
+    action === 'dialogue' && p.script ? `Improve the DIALOGUE of this script: turn reported speech into short spoken lines in double quotes with tags ("Nova said"), give each character a distinct voice, keep the narration lines, premise, events, twist and planted details, and keep about the same length (${words} words).\nCurrent script:\n${p.script}` : '',
+    action === 'scenes'
+      ? `Make a SCENE PLAN for this script (do not change the script). Group consecutive lines into 8-16 scenes. For each scene give: the numbers of the script lines it covers, the place (from the world's places), the characters on screen, the main action, the emotion on the main character's face, and a camera idea (wide, medium, close-up, over-the-shoulder, low angle).\nScript (numbered lines):\n${p.script.split('\n').filter(Boolean).map((l, i) => `${i + 1}. ${l}`).join('\n')}\nAnswer with ONLY a JSON object: {"scenes": [{"n": number, "lines": [line numbers], "place": string, "characters": [string], "action": string, "emotion": string, "camera": string}]}`
+      : 'Answer with ONLY a JSON object: {"title": string, "script": "line1\\nline2...", "planted_details": [string], "hook_check": string, "places": [string], "skill_notes": [string]}',
   ].filter(Boolean).join('\n');
 }
 
@@ -123,6 +143,22 @@ function setWriter(id, runId, patch) {
 }
 export function storyStatus(id) { return getProject(id).storyWriter || null; }
 
+/** scene plan: saved next to the script (the script itself is not touched) */
+function acceptScenes(id, runId, json, meta) {
+  const scriptLines = String(getProject(id).script || '').split('\n').filter(Boolean);
+  // lines come as line numbers (1-based) or as text; numbers are mapped back to the script's own lines
+  const lineOf = (v) => (/^\s*\d+\s*$/.test(String(v)) ? scriptLines[Number(v) - 1] : String(v)) || null;
+  const scenes = Array.isArray(json?.scenes) ? json.scenes.map((x) => (x && Array.isArray(x.lines) ? { ...x, lines: x.lines.map(lineOf).filter(Boolean) } : null)).filter((x) => x && x.lines.length).slice(0, 40) : [];
+  if (scenes.length < 4) return { ok: false, problem: `The answer is not a usable scene plan (${scenes.length} scenes).` };
+  const p = getProject(id);
+  if (p.storyWriter?.runId !== runId || p.storyWriter?.state !== 'running') return { ok: false, stale: true };
+  p.scenePlanAI = { at: now(), provider: meta.provider, forScript: p.script, scenes: scenes.map((x, i) => ({ n: i + 1, lines: x.lines.map(String), place: String(x.place || ''), characters: (x.characters || []).map(String), action: String(x.action || ''), emotion: String(x.emotion || ''), camera: String(x.camera || '') })) };
+  p.storyWriter = { ...p.storyWriter, state: 'done', finishedAt: now(), skillsLoaded: meta.skills, filesRead: meta.files, route: meta.route, scenes: scenes.length };
+  saveProject(p);
+  return { ok: true, words: null };
+}
+const accept = (action, ...a) => (action === 'scenes' ? acceptScenes(...a) : acceptScript(...a));
+
 /** validate and save as a NEW version; the previous script is kept in scriptVersions first */
 function acceptScript(id, runId, json, meta) {
   const script = String(json?.script || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
@@ -132,6 +168,10 @@ function acceptScript(id, runId, json, meta) {
   if (words < 120) problems.push(`only ${words} words`);
   if (problems.length) return { ok: false, problem: `The answer is not a usable script (${problems.join(', ')}).` };
   const p = getProject(id);
+  if (meta.action === 'fit' && p.durationCheck?.wordsTarget && p.script) {
+    const goal = p.durationCheck.wordsTarget, before = p.script.split(/\s+/).filter(Boolean).length;
+    if (Math.abs(words - goal) >= Math.abs(before - goal) || Math.abs(words - goal) > goal * 0.12) return { ok: false, problem: `Fit Length asked for about ${goal} words; the provider answered with ${words} (the script had ${before}). Your script was not changed. Retry, or edit it by hand.` };
+  }
   if (p.storyWriter?.runId !== runId || p.storyWriter?.state !== 'running') return { ok: false, stale: true };
   const n = (p.scriptVersions || []).length + 1;
   if (p.script) p.scriptVersions = [...(p.scriptVersions || []), { n, at: now(), script: p.script, source: p.storyMeta?.provider ? `before ${meta.action} (${p.storyMeta.provider})` : 'before ' + meta.action }].slice(-30);
@@ -152,9 +192,11 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
   if (p0.storyWriter?.state === 'running' && active.has(id)) throw httpErr(409, 'The story writer is already running for this project. Cancel it first or wait.');
   const routes = await writerRoutes(ns);
   let route = via;
-  if (via === 'auto') route = routes.cli.ready ? 'claude-code' : routes.providers.find((x) => x.saved && x.status === 'connected')?.id || routes.providers.find((x) => x.saved)?.id || null;
+  // Connect AI providers come first: BloxStash never needs Claude Code. The CLI is only a developer fallback.
+  if (via === 'auto') route = routes.providers.find((x) => x.saved && x.isDefault)?.id || routes.providers.find((x) => x.saved && x.status === 'connected')?.id || routes.providers.find((x) => x.saved)?.id || (routes.cli.ready ? 'claude-code' : null);
+  if (['rewrite', 'hook', 'fit', 'dialogue', 'scenes'].includes(action) && !p0.script) throw httpErr(409, 'Write or generate a script first.');
   if (!route) {
-    const d = diagnose('not_configured', `No route can write a story right now. Claude Code: ${routes.cli.problem || 'not available'}. Connect AI: no text provider key saved (OpenAI, Groq or Gemini).`, 'none');
+    const d = diagnose('not_configured', 'No AI provider is connected. Add a key for OpenAI, Groq, Google Gemini or the Anthropic API in Connect AI and press Test Connection (Claude Code is not needed).', 'none');
     const st = { state: 'failed', action, at: now(), finishedAt: now(), error: d.details, diagnostic: d, runId: crypto.randomUUID() };
     const p = getProject(id); p.storyWriter = st; saveProject(p);
     return st;
@@ -200,10 +242,10 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
       if (ctl.timedOut) return finishFail('timeout', 'The Claude Code CLI did not finish in 8 minutes.');
       const out = String(ev.result || ev.text || '');
       let json = null; try { json = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { /* checked */ }
-      if (!json?.script) return finishFail(classifyCli(out), out.slice(0, 300) || 'no answer');
+      if (!(action === 'scenes' ? json?.scenes : json?.script)) return finishFail(classifyCli(out), out.slice(0, 300) || 'no answer');
       const usedTown = ev.skills.some((s) => s.includes('roblox-in-this-town')) || ev.reads.some((f) => f.includes('roblox-in-this-town/'));
       if (!usedTown) return finishFail('invalid_response', 'The CLI did not load the roblox-in-this-town skill, so its script was rejected.');
-      const r = acceptScript(id, runId, json, { action, provider: `Claude Code CLI ${st.cli} with project skills`, skills: ev.skills, files: ev.reads, route });
+      const r = accept(action, id, runId, json, { action, provider: `Claude Code CLI ${st.cli} with project skills`, skills: ev.skills, files: ev.reads, route });
       if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
       if (r.ok) record({ how: 'Claude Code CLI loaded the skill and its references to write the script', evidence: `skills invoked: ${ev.skills.join(', ') || 'none'}; files read: ${ev.reads.map((f) => f.split('/').slice(-2).join('/')).join(', ') || 'none'}`, reels: ev.skills.some((s) => s.includes('roblox-reels')) });
       if (active.get(id) === ctl) active.delete(id);
@@ -211,17 +253,17 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
   } else {
     const ac = new AbortController();
     ctl.abort = ac;
-    const pack = skillPack();
+    const pack = skillPack(packFor(route, action));
     const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
     (async () => {
       try {
         const text = await chat(route, { system, user: brief(p, action), signal: ac.signal, model: publicProviders(ns).providers[route]?.model || undefined, ns });
         if (ctl.cancelled) return;
         let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
-        if (!json?.script) return finishFail('invalid_response', `${TEXT_PROVIDERS[route].name} answered without a script.`);
-        const r = acceptScript(id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI) with skill files`, skills: [], files: pack.files, route });
+        if (!(action === 'scenes' ? json?.scenes : json?.script)) return finishFail('invalid_response', `${TEXT_PROVIDERS[route].name} answered without a ${action === 'scenes' ? 'scene plan' : 'script'}.`);
+        const r = accept(action, id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI) with skill files`, skills: [], files: pack.files, route });
         if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
-        if (r.ok) record({ how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} as the writing rules (no agent ran the skill)`, evidence: `${r.words} words`, reels: true });
+        if (r.ok) record({ how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} as the writing rules (no agent ran the skill)`, evidence: action === 'scenes' ? 'scene plan' : `${r.words} words`, reels: true });
         if (active.get(id) === ctl) active.delete(id);
       } catch (e) {
         if (ctl.cancelled || e.kind === 'cancelled') return;

@@ -10,7 +10,9 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--plan', default='src/bx/plan.json'); ap.add_argument('--voice', default='story/voice/voice_t.wav')
 ap.add_argument('--music', default=''); ap.add_argument('--voice-gain', type=float, default=1.0)
 ap.add_argument('--music-gain', type=float, default=0.55); ap.add_argument('--sfx-gain', type=float, default=0.5)
-ap.add_argument('--fade', type=float, default=1.3)
+ap.add_argument('--fade', type=float, default=1.3)  # legacy name: music fade-out seconds
+ap.add_argument('--fade-in', type=float, default=0.0)
+ap.add_argument('--short', choices=['ask', 'loop', 'silence'], default='ask')  # music shorter than the video
 a = ap.parse_args()
 plan = json.load(open(a.plan, encoding='utf-8'))
 SR, FPS, TOTAL = 48000, plan['fps'], plan['totalFrames']
@@ -50,22 +52,40 @@ for st in plan.get('stickers', []):
 for k in plan.get('kicks', []): cue('thump impact', k, thump(55), 0.9)
 if plan.get('flash') is not None: cue('impact reveal', plan['flash'], thump(45), 1.0)
 mix = np.stack([v, v], 1) * a.voice_gain + sfx * a.sfx_gain
+# the same mix without music (offered as a separate download when music is used)
+sf.write('audio/mix_nomusic_raw.wav', mix, SR)
 if a.music:
     music = ld(a.music)
-    m = np.zeros((N, 2)); reps = int(np.ceil(N / len(music)))
-    m[:] = np.tile(music, (reps, 1))[:N, :2] if music.shape[1] >= 2 else np.tile(np.repeat(music, 2, 1), (reps, 1))[:N]
+    music = music[:, :2] if music.shape[1] >= 2 else np.repeat(music, 2, 1)
+    m = np.zeros((N, 2))
+    if len(music) >= N:
+        m[:] = music[:N]  # longer than the video: every sample after the video's last frame is dropped
+    elif a.short == 'loop':
+        m[:] = np.tile(music, (int(np.ceil(N / len(music))), 1))[:N]
+        cues.append(f"music looped: {len(music)/SR:.2f}s track repeated to fill {N/SR:.2f}s (user chose loop)")
+    elif a.short == 'silence':
+        m[:len(music)] = music
+        cues.append(f"music ends at {len(music)/SR:.2f}s; the rest of the video has no music (user's choice)")
+    else:
+        print(json.dumps({"error": "music_short", "music": round(len(music) / SR, 3), "video": round(N / SR, 3)}))
+        raise SystemExit(3)
     vin = np.abs(v); k = int(0.25 * SR)
     act = uniform_filter1d(maximum_filter1d((vin > 0.02).astype(float), k), int(0.1 * SR))
-    gain = 10 ** ((-7 - 6 * act) / 20)
+    gain = 10 ** ((-7 - 6 * act) / 20)  # ducking: -7 dB bed, -13 dB while anyone speaks
     if plan.get('quiet'):
         q0, q1 = fr(plan['quiet'][0]), fr(plan['quiet'][1])
         ramp = np.ones(N); ramp[q0:q1] = 0
         ramp[max(0, q0 - fr(6)):q0] = np.linspace(1, 0, q0 - max(0, q0 - fr(6)))
         ramp[q1:min(N, q1 + fr(10))] = np.linspace(0, 1, min(N, q1 + fr(10)) - q1)
         gain *= ramp
-    fade = np.ones(N); nf = int(a.fade * SR); fade[-nf:] = np.linspace(1, 0, nf)
+    fade = np.ones(N)
+    ni = int(a.fade_in * SR)
+    if ni > 0: fade[:ni] = np.linspace(0, 1, ni)
+    nf = max(1, int(a.fade * SR)); fade[-nf:] = np.linspace(1, 0, nf)  # reaches 0 on the video's last sample
+    if a.short == 'silence' and len(music) < N:  # short click-free fade at the song's own end too
+        e = len(music); ns = min(int(0.05 * SR), e); fade[e - ns:e] *= np.linspace(1, 0, ns)
     mix += m * (gain * fade)[:, None] * a.music_gain
-    cues.append(f"music: {a.music} (ducked under the voice)")
+    cues.append(f"music: {a.music} (ducked under the voice, fade-in {a.fade_in}s, fade-out {a.fade}s ending at {N/SR:.3f}s)")
 sf.write('audio/mix_raw.wav', mix, SR)
 open('audio/cues.md', 'w', encoding='utf-8').write("frame  time    event\n" + "\n".join(cues) + "\n")
-print(json.dumps({"seconds": N / SR, "cues": len(cues)}))
+print(json.dumps({"seconds": N / SR, "samples": N, "cues": len(cues), "music": bool(a.music)}))

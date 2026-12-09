@@ -4,6 +4,7 @@
 // the opener (<= 3.2 s), every hold creeps, a character big and readable in the first second, faces toward the camera,
 // over-the-shoulder for dialogue, stickers land on the word, big expressions only at turning points, flip-kick on impacts.
 
+import { planInteractions, crowdActions, motionPlan, ACTION_POSES, subjectOf, lineHasInteraction } from './interactions.js';
 const NUMBERS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000, million: 1000000 };
 const norm = (w) => String(w).toLowerCase().replace(/[^a-z0-9']/g, '');
 
@@ -129,7 +130,7 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
     const at = [H[0] + Math.cos(a) * r, H[1] - 2 + Math.sin(a) * r * 0.8];
     ex.push({
       look: extrasLook(i),
-      at, faceTo: [H[0], H[1]], loop: i % 4 === 3 ? 1.2 : 0, seed: i * 7.3 + 1, expr: ['neutral', 'smile', 'bored', 'suspicious'][i % 4],
+      at, faceTo: [H[0], H[1]], loop: 0, seed: i * 7.3 + 1, /* stationary background (V3 motion policy) */ expr: ['neutral', 'smile', 'bored', 'suspicious'][i % 4],
     });
   }
 
@@ -178,7 +179,7 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
   };
   lines.forEach((line, li) => {
     const lt = line.toLowerCase();
-    if (li === 0 || li === lastLine || li === twistLine || /["“]/.test(line)) return;
+    if (li === 0 || li === lastLine || li === twistLine || /["“]/.test(line) || lineHasInteraction(line)) return; // an object action stays on its actor (V3)
     const role = ROLES.find(([re]) => re.test(lt));
     const animal = ANIMALS.find(([re]) => re.test(lt));
     const propHit = PROP_RE.find(([re]) => re.test(lt));
@@ -279,7 +280,6 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
       else {
         const crowd = [H[0], H[1] - 6], u = unit([crowd[0] - x, crowd[1] - z]);
         k0 = { p: [x - u[0] * 3.5, 8.5, z - u[1] * 3.5], l: [crowd[0], 3.4, crowd[1]], fov: 55 }; // over the planted prop, at the crowd that turns to it
-        looks.push({ from: a, to: n + 1 < ph.length ? F(words[ph[n + 1][0]].s) - 2 : totalFrames, at: [x, z] });
       }
     } else if (kind === 'ots') {
       const speaker = subject === hero.id ? H : P, listener = subject === hero.id ? P : H;
@@ -298,8 +298,12 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
     for (const [re, e] of EXPR_WORDS) if (re.test(lt)) { heroExpr = e; break; }
     if (/\bexcept me\b/.test(lt)) heroExpr = 'smug';
     if (li === lastLine) heroExpr = 'wink';
-    let pose = 'idle';
-    for (const [re, p] of POSE_WORDS) if (re.test(tl)) { pose = p; break; }
+    // V3 motion policy: no gestures from loose words ("you", "rich", "how"...). A pose only when the line's subject is
+    // this character and the line names the action (runs, waves, sits...); otherwise the character stays still.
+    const subj = subjectOf(lines[li] || '', castPlan, hero, null);
+    const actionOf = (id) => (subj.explicit && subj.id === id ? (ACTION_POSES.find(([re]) => re.test(lt.replace(/"[^"]*"/g, ' '))) || [])[1] : null) || 'idle';
+    let pose = actionOf(hero.id);
+    void tl;
     const talk = quoted ? [[F(w0.s), F(wl.e)]] : [];
     const shotEnd = Math.max(a + 1, end);
     const heroSpeaks = quoted && subject === hero.id;
@@ -308,19 +312,19 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
     // a runner comes toward the lens on a slight diagonal: grows in frame instead of leaving it (a sideways run of 3
     // units left a medium shot's frame, 2026-12-08 stills)
     const runPath = (at, cam) => { const v = unit([at[0] - cam.p[0], at[1] - cam.p[2]]); return [at[0] - v[0] * 2.0 - v[1] * 0.8, at[1] - v[1] * 2.0 + v[0] * 0.8]; };
-    beats.push({ shotIx, id: hero.id, from: a, to: shotEnd, at: home, ...(pose === 'run' && kind !== 'ots' ? { walkTo: runPath(home, k0) } : {}), faceTo: st?.type === 'heroPlace' ? [st.at[0] + st.dir[0] * 10, st.at[1] + st.dir[1] * 10] : kind === 'ots' && friend ? P : undefined, yaw: 0, expr: heroExpr, pose: kind === 'ots' && !heroSpeaks ? 'idle' : pose, talk: heroSpeaks ? talk : [] });
+    beats.push({ shotIx, id: hero.id, from: a, to: shotEnd, at: home, ...(pose === 'run' && kind !== 'ots' ? { walkTo: runPath(home, k0) } : pose === 'walk' && kind !== 'ots' ? { walkTo: [home[0] + 2.2, home[1] + 0.6] } : {}), faceTo: st?.type === 'heroPlace' ? [st.at[0] + st.dir[0] * 10, st.at[1] + st.dir[1] * 10] : kind === 'ots' && friend ? P : undefined, yaw: 0, expr: heroExpr, pose: kind === 'ots' && !heroSpeaks ? 'idle' : pose, talk: heroSpeaks ? talk : [] });
     if (friend) {
       let fe = 'suspicious';
       if (li === twistLine || (twistLine >= 0 && li > twistLine)) fe = 'shocked';
       else if (/\b(laugh|joke|funny)\b/.test(lt)) fe = 'grin';
       const friendSpeaks = quoted && subject === friend.id;
-      beats.push({ shotIx, id: friend.id, from: a, to: shotEnd, at: P, faceTo: kind === 'ots' ? [H[0], H[1]] : [H[0] + 1.5, H[1] + 3], expr: fe, pose: friendSpeaks ? 'point' : 'idle', talk: friendSpeaks ? talk : [], headUp: li === twistLine ? 0.35 : 0 });
+      beats.push({ shotIx, id: friend.id, from: a, to: shotEnd, at: P, faceTo: kind === 'ots' ? [H[0], H[1]] : [H[0] + 1.5, H[1] + 3], expr: fe, pose: ['run', 'walk'].includes(actionOf(friend.id)) ? 'idle' : actionOf(friend.id), talk: friendSpeaks ? talk : [], headUp: li === twistLine ? 0.35 : 0 });
     }
 
     if (st?.type === 'vignette') {
-      let vp = 'armsUp';
-      for (const [re, pp] of POSE_WORDS) if (re.test(lt)) { vp = pp; break; }
-      if (/(owns?|has|have|lives?)/.test(lt)) vp = first(idxs) ? 'armsUp' : 'point';
+      let vp = 'idle';
+      for (const [re, pp] of ACTION_POSES) if (re.test(lt.replace(/"[^"]*"/g, ' '))) { vp = pp; break; }
+      if (vp === 'walk') vp = 'idle';
       beats.push({ shotIx, id: st.char, from: a, to: shotEnd, at: st.at, ...(vp === 'run' ? { walkTo: runPath(st.at, k0) } : {}), faceTo: [st.at[0] + st.dir[0] * 10, st.at[1] + st.dir[1] * 10], expr: vp === 'run' ? 'nervous' : first(idxs) ? 'proud' : 'smug', pose: vp });
     }
     // ---- stickers on the word
@@ -376,16 +380,23 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
     benches: world.plan.benches.filter(([x, z]) => (blocks(x, z, 1.8) ? (archived.push(`bench ${x},${z}`), false) : true)) };
   // townspeople standing in a camera line step aside (they are moved, not removed)
   ex.forEach((e) => { if (!e.loop && blocks(e.at[0], e.at[1], 1.3)) { e.at = [e.at[0] * 1.25, e.at[1] - 2]; archived.push('extra moved'); } });
+  // ---- V3: story objects + interactions (what is held / used and when) and the explicit movement plan
+  const io = planInteractions({ lines, words, castPlan, hero, F, totalFrames });
+  const crowd = crowdActions({ lines, words, F, totalFrames });
+  const motion = motionPlan({ castPlan, extras: ex, beats, interactions: io.interactions, crowd, hero, friend, totalFrames });
   return {
     plan: {
       version: 1, title, fps, totalFrames, width, height,
       world: worldPlan, cast: castPlan, extras: ex, shots, beats, stickers, kicks, flash, quiet, props, looks,
+      objects: io.objects, interactions: io.interactions, crowd, motion,
       ...(style ? { style } : {}),
     },
     report: {
       shots: shots.length, meanShotSeconds: +(totalFrames / fps / shots.length).toFixed(2), longShots: long,
       stickers: stickers.length, twistLine, totalFrames, seconds: +(totalFrames / fps).toFixed(2),
       archived,
+      objects: io.objects.map((o) => `${o.id} (${o.kind}, ${o.color})`), interactions: io.report.understood, missingObjects: io.report.missing,
+      crowdActions: crowd.map((c) => `${c.action} ${c.from}-${c.to}`), movement: 'background people stationary; characters move only on planned actions',
       staged: Object.fromEntries(Object.entries(stages).map(([k, v]) => [k, `${v.type}${v.char ? ':' + v.char : ''}${v.props?.length ? ' +' + v.props.join(',') : ''}${v.prop ? ' ->' + v.prop : ''}`])),
     },
   };

@@ -41,7 +41,7 @@ export function requireSkills() {
   const v = verifyRequiredSkills();
   if (!v.ok) {
     const bad = v.skills.filter((s) => !s.ok).map((s) => `${s.name}: ${s.problems.join(', ')}`).join('; ');
-    throw httpErr(409, `Production stopped: a required skill is not usable (${bad}). Repair it on the Skills page ("Install / repair all"); no other video engine is used.`);
+    throw httpErr(409, `Production stopped: a required skill is not usable (${bad}). Restore it on the Skills page with "Reset to Default Skills" (works offline); no other video engine is used.`);
   }
   return v;
 }

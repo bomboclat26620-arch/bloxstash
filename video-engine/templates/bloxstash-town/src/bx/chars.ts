@@ -9,7 +9,7 @@
 //     characters render exactly as before until you convert them) and "creature" (giants, zombies, monsters).
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
-import { box, toon, canvasTex, geo, ink, INK, STYLE, RAMP, tint } from "./kit";
+import { box, toon, surface, canvasTex, geo, ink, INK, STYLE, tint } from "./kit";
 
 export const CHARACTER_STYLE = { id: "bloxstash-roblox-avatar-v1", name: "BloxStash Roblox Story Character", defaultArchetype: "story" as const };
 
@@ -148,8 +148,8 @@ const part = (parent: THREE.Object3D, w: number, h: number, d: number, color: st
 const patCache = new Map<string, THREE.Material>();
 /** cloth material: plain toon, or a UV-mapped pattern texture drawn in the cloth's own colours */
 const cloth = (base: string, pattern: Pattern = "none", accent?: string): string | THREE.Material => {
-  if (!pattern || pattern === "none") return base;
-  const k = `${base}|${pattern}|${accent}`;
+  if (!pattern || pattern === "none") return toon(base, 0, 0.86); // cloth is matte
+  const k = `${base}|${pattern}|${accent}|${STYLE.material}`;
   if (patCache.has(k)) return patCache.get(k)!;
   const a = accent || shade(base, 0.72);
   const t = canvasTex(128, 128, (g) => {
@@ -161,7 +161,7 @@ const cloth = (base: string, pattern: Pattern = "none", accent?: string): string
     if (pattern === "floral") for (let y = 16; y < 128; y += 42) for (let x = (y % 84 ? 16 : 37); x < 128; x += 42) { for (let i = 0; i < 5; i++) { g.beginPath(); g.arc(x + Math.cos(i * 1.256) * 7, y + Math.sin(i * 1.256) * 7, 6, 0, Math.PI * 2); g.fill(); } g.fillStyle = "#f6d36a"; g.beginPath(); g.arc(x, y, 4, 0, Math.PI * 2); g.fill(); g.fillStyle = a; }
   });
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1.5, 1.5);
-  const m = new THREE.MeshToonMaterial({ color: "#ffffff", map: t, gradientMap: RAMP });
+  const m = surface({ map: t, rough: 0.86 });
   patCache.set(k, m);
   return m;
 };
@@ -173,7 +173,6 @@ const flare = (w: number, h: number, d: number, k: number, mat: THREE.Material) 
   for (let i = 0; i < pos.count; i++) if (pos.getY(i) < 0) { pos.setX(i, pos.getX(i) * k); pos.setZ(i, pos.getZ(i) * k); }
   pos.needsUpdate = true; g.computeVertexNormals();
   const m = new THREE.Mesh(g, mat); m.castShadow = true; m.receiveShadow = true;
-  const o = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: INK, side: THREE.BackSide })); o.scale.set(1.03, 1.03, 1.05); m.add(o);
   return m;
 };
 
@@ -188,7 +187,7 @@ export class Char {
   kneeL = new THREE.Group(); kneeR = new THREE.Group();
   hat = new THREE.Group();
   blocks: THREE.Mesh[] = [];
-  faceMat: THREE.MeshToonMaterial;
+  faceMat: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
   prop = new THREE.Group(); // held in the right hand
   seat: THREE.Mesh;          // a block stool, shown only while the character sits
   look: Look;
@@ -245,8 +244,8 @@ export class Char {
     }
     this.armR.add(this.prop); this.prop.position.set(0, -1.9, 0.3);
     this.head.position.set(0, 4, 0); this.chest.add(this.head);
-    this.faceMat = new THREE.MeshToonMaterial({ color: "#ffffff", gradientMap: RAMP });
-    const sk = toon(L.skin);
+    this.faceMat = surface({ rough: 0.55 }) as THREE.MeshStandardMaterial;
+    const sk = toon(L.skin, 0, 0.55);
     const hm = new THREE.Mesh(geo(1.25, 1.25, 1.25), [sk, sk, sk, sk, this.faceMat, sk]);
     hm.position.y = 0.625; hm.castShadow = true; ink(hm, 1.25, 1.25, 1.25, 0.04);
     this.head.add(hm);
@@ -265,7 +264,7 @@ export class Char {
     const shirt = cloth(L.shirt, pat, L.accent);
     const outer = top === "jacket" || top === "suit" ? (L.jacket || shade(L.shirt, 0.55)) : null;
     const pants = cloth(L.pants, bottom === "jeans" ? "none" : "none");
-    const skin = L.skin;
+    const skin = toon(L.skin, 0, 0.55); // skin: smooth plastic, a soft highlight
     const limb = (cre ? 0.78 : mod ? 0.82 : 0.9) * bw; // limb thickness
     const legLen = cre ? 1.25 : 1.0, armLen = cre ? 1.35 : 1.0;
 
@@ -338,14 +337,14 @@ export class Char {
     const [hw, hh, hd, hr] = { classic: [1.3, 1.25, 1.25, 0.12], wide: [1.5, 1.2, 1.25, 0.12], tall: [1.18, 1.42, 1.2, 0.12], stylized: [1.36, 1.3, 1.3, 0.26], creature: [1.15, 1.6, 1.25, 0.2] }[hs] as number[];
     part(this.chest, 0.6, 0.22, 0.6, skin, 0, chestH + 0.08, 0, 0.05, false);
     this.head.position.set(0, chestH + 0.16, 0); this.chest.add(this.head);
-    const sk = toon(skin);
-    this.faceMat = new THREE.MeshToonMaterial({ color: "#ffffff", gradientMap: RAMP });
+    const sk = skin;
+    this.faceMat = surface({ rough: 0.55 }) as THREE.MeshStandardMaterial;
     const hm = new THREE.Mesh(rounded(hw, hh, hd, hr), sk);
     hm.position.y = hh / 2; hm.castShadow = true; ink(hm, hw, hh, hd, 0.04);
     this.head.add(hm);
     const face = new THREE.Mesh(new THREE.PlaneGeometry(hw * 0.86, hh * 0.86), this.faceMat); // face sits on the flat front
     face.position.set(0, hh / 2, hd / 2 + 0.004); this.head.add(face);
-    if (cre) { part(this.head, hw * 0.5, 0.26, 0.3, shade(skin, 0.8), 0, hh * 0.3, hd / 2 + 0.05, 0.05, 0.02); } // jaw ridge
+    if (cre) { part(this.head, hw * 0.5, 0.26, 0.3, shade(L.skin, 0.8), 0, hh * 0.3, hd / 2 + 0.05, 0.05, 0.02); } // jaw ridge
     this.hair(L, hw, hh, hd);
     this.accessories(L, hw, hh);
     this.hat.position.y = hh + (L.hairStyle === "afro" ? 0.6 : L.cap ? 0.39 : 0.2);
@@ -355,7 +354,7 @@ export class Char {
   private hair(L: Look, w: number, h: number, d: number) {
     const hs = L.hairStyle ?? "short";
     if (hs === "bald") return;
-    const c = L.hair, H = this.head, top = h;
+    const c = toon(L.hair, 0, 0.42), H = this.head, top = h; // hair keeps a little sheen
     const cap = (th = 0.3) => part(H, w + 0.1, th, d + 0.1, c, 0, top + th / 2 - 0.08, 0, 0.1, 0.035);
     const back = (len = 0.9) => part(H, w + 0.1, len, 0.22, c, 0, top - len / 2, -d / 2 - 0.02, 0.06, 0.035);
     const sides = (len = 0.55) => { for (const sx of [-1, 1]) part(H, 0.18, len, d * 0.8, c, sx * (w / 2 + 0.02), top - len / 2, -0.08, 0.05, 0.03); };

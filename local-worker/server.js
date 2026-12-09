@@ -10,15 +10,26 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { ROOT, ENGINE, PROJECTS, projectDir, projectFile, library, saveLibrary, getProject, saveProject, listProjects, createProject, duplicateProject, readJSON, writeJSON, str, httpErr, now, scriptLines } from './projects.js';
 import { skills, setEnabled, install, checkUpdate } from './skill-manager.js';
-import { createJob, getJob, jobLog, control, recover, STEPS, PRESETS, envKey, PY } from './pipeline.js';
+import { createJob, getJob, jobLog, control, recover, STEPS, PRESETS, envKey, PY, queueStats, checkpointAll } from './pipeline.js';
 import { listDownloads, getDownload, deleteDownload, streamZip, downloadSettings, saveDownloadSettings, registerVersion } from './downloads.js';
 import { autoPostRoutes, startScheduler } from './autopost/routes.js';
+import * as thumbs from './thumbnail.js';
+import { musicProfile, saveMusicMeta, saveMusicFile, deleteMusicFile, musicFilePath, cleanMusic, MUSIC_DEFAULT } from './music.js';
 import { CLOUD, userOf, guard, canRead, canWrite, visibleLib, mergeLib } from './access.js';
 import { requireSkills, verifyRequiredSkills, engineSettings, saveEngineSettings, readRecord, updateRecord, markLoaded } from './production.js';
 import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRoutes, recoverWriters } from './story-writer.js';
 import { setSecret, deleteSecret, publicProviders, updateMeta, useEnvReader } from './secrets.js';
-import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat } from './ai-providers.js';
+import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
+import * as radar from './radar.js';
+import * as sched from './schedule.js';
+import { homeFeed } from './home.js';
+import * as remake from './remake.js';
+import * as hub from './skill-hub.js';
+import * as skillFactory from './skill-factory.js';
+import * as chargen from './chargen.js';
+import * as fullvideo from './fullvideo.js';
+import { radarBrief } from './radar-brief.js';
 
 const PORT = Number(process.env.WORKER_PORT || 5200);
 const TOKEN_FILE = path.join(ENGINE, '.worker-token');
@@ -60,12 +71,28 @@ const route = (m, re, fn) => routes.push({ m, re, fn });
 
 route('GET', /^\/api\/engine\/status$/, (req, m, q) => engineStatus(q.get('force') === '1'));
 route('GET', /^\/api\/skills$/, () => skills());
+// skill hub: any number of skills from GitHub (skill-hub.js)
+route('GET', /^\/api\/skills-hub$/, () => hub.list());
+// Skills manager: factory copy, staged changes + Save, Reset to Default Skills, GitHub search (skill-factory.js)
+route('GET', /^\/api\/skills-hub\/status$/, () => skillFactory.status());
+route('POST', /^\/api\/skills-hub\/stage$/, async (req) => skillFactory.stage(await json(req)));
+route('DELETE', /^\/api\/skills-hub\/stage(?:\/([\w-]+))?$/, (req, m) => skillFactory.unstage(m[1] || null));
+route('POST', /^\/api\/skills-hub\/save$/, async (req) => skillFactory.save({ force: (await json(req)).force === true }));
+route('POST', /^\/api\/skills-hub\/reset$/, async (req) => { const b = await json(req); return skillFactory.reset({ confirm: b.confirm === true, force: b.force === true }); });
+route('GET', /^\/api\/skills-hub\/github\/search$/, (req, m, q) => skillFactory.searchGitHub(q.get('q'), q.get('page')));
+route('GET', /^\/api\/skills-hub\/github\/branches$/, (req, m, q) => skillFactory.branches(q.get('repo')));
+route('POST', /^\/api\/skills-hub\/discover$/, async (req) => { const b = await json(req); return hub.discover(b.repo, b.branch); });
+route('POST', /^\/api\/skills-hub\/install$/, async (req) => { const b = await json(req); return hub.installFrom(b.repo, b.branch, Array.isArray(b.paths) ? b.paths.slice(0, 200) : [], b.choices || {}); });
+route('POST', /^\/api\/skills-hub\/check-updates$/, () => hub.checkUpdates());
+route('POST', /^\/api\/skills-hub\/([a-z0-9-]+)\/update$/, (req, m) => hub.updateSkill(m[1]));
+route('POST', /^\/api\/skills-hub\/([a-z0-9-]+)\/(disable|enable)$/, (req, m) => hub.setDisabled(m[1], m[2] === 'disable'));
+route('POST', /^\/api\/skills-hub\/([a-z0-9-]+)\/uninstall$/, async (req, m) => { const b = await json(req); if (b.confirm !== true) throw httpErr(400, 'Uninstall needs confirmation.'); return hub.uninstall(m[1]); });
 route('POST', /^\/api\/skills\/install$/, async (req) => { const b = await json(req); return install(b.names?.length ? b.names : undefined, !!b.update); });
 route('POST', /^\/api\/skills\/check-update$/, () => checkUpdate());
 route('POST', /^\/api\/skills\/([\w-]+)\/(enable|disable)$/, (req, m) => setEnabled(m[1], m[2] === 'enable'));
 route('GET', /^\/api\/skills\/([\w-]+)\/doc$/, (req, m) => {
   const dir = path.join(ROOT, '.claude', 'skills', m[1]);
-  if (!['roblox-reels', 'roblox-in-this-town', 'captions'].includes(m[1])) throw httpErr(404, 'unknown skill');
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(m[1]) || !fs.existsSync(path.join(dir, 'SKILL.md'))) throw httpErr(404, 'unknown skill'); // any installed skill (name pattern only: no path from the browser)
   return { text: fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8') };
 });
 // one reference file of a mandatory skill (allowlisted names only: no path from the browser reaches the disk)
@@ -100,7 +127,7 @@ route('POST', /^\/api\/engine\/produce$/, async (req) => {
 });
 route('GET', /^\/api\/engine\/settings$/, async () => ({ settings: engineSettings(), skills: verifyRequiredSkills(), claude: claudeCli() }));
 route('PUT', /^\/api\/engine\/settings$/, async (req) => engineSettings() && saveEngineSettings(await json(req)));
-route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });
+route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook', 'dialogue', 'scenes'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });
 route('GET', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => storyStatus(m[1]) || { state: 'none' });
 // cancel = stop the running request only; nothing in the project is removed
 route('DELETE', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => cancelStoryWriter(m[1]));
@@ -149,12 +176,53 @@ route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
   const ns = req.user?.id || null;
   if (req.user?.role === 'viewer') throw httpErr(403, 'Viewers cannot add AI keys.');
   if ('shared' in b) { if (req.user && req.user.role !== 'owner') throw httpErr(403, 'Only the owner can share a provider.'); meta.shared = !!b.shared; }
+  if ('dailyLimit' in b) { const n = Math.round(Number(b.dailyLimit)); if (!Number.isFinite(n) || n < 0 || n > 100000) throw httpErr(400, 'Daily limit must be 0 (no limit) to 100000.'); meta.dailyLimit = n; }
+  if (b.isDefault === true) { if (!TEXT_PROVIDERS[m[1]]) throw httpErr(400, 'Only a text provider can be the default.'); for (const id of Object.keys(TEXT_PROVIDERS)) if (id !== m[1] && publicProviders(ns).providers[id]?.isDefault) updateMeta(id, { isDefault: false }, ns); meta.isDefault = true; }
   if (b.key) setSecret(m[1], str(b.key, 400), meta, ns);
-  else if (Object.keys(meta).length) updateMeta(m[1], { ...meta, ...(('base' in b || b.model) ? { status: { state: 'untested', at: now() } } : {}) }, ns);
+  else if (Object.keys(meta).length) { if (!publicProviders(ns).providers[m[1]]?.saved) throw httpErr(409, 'Save a key for this provider first.'); updateMeta(m[1], { ...meta, ...(('base' in b || b.model) ? { status: { state: 'untested', at: now() } } : {}) }, ns); }
   return publicProviders(ns);
 });
 route('DELETE', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => { deleteSecret(m[1], req.user?.id || null); return publicProviders(req.user?.id || null); });
-route('POST', /^\/api\/ai\/providers\/([\w-]+)\/test$/, async (req, m) => { if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider'); const b = await json(req); return testProvider(m[1], b.model ? str(b.model, 80) : undefined, req.user?.id || null); });
+route('POST', /^\/api\/ai\/providers\/([\w-]+)\/test$/, async (req, m) => { if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider'); const b = await json(req); const t0 = Date.now(); const r = await testProvider(m[1], b.model ? str(b.model, 80) : undefined, req.user?.id || null); return { ...r, ms: Date.now() - t0 }; });
+// model discovery from the provider's own API (with the saved key)
+route('GET', /^\/api\/ai\/providers\/([\w-]+)\/models$/, async (req, m) => {
+  if (!TEXT_PROVIDERS[m[1]]) throw httpErr(404, 'not a text provider');
+  try { return { provider: m[1], models: await listModels(m[1], req.user?.id || null), at: now() }; }
+  catch (e) { throw httpErr(e.status === 401 ? 401 : 502, e.message); }
+});
+// Test Generation: one real prompt to the provider; the real answer, time, model and tokens come back (never a sample)
+route('POST', /^\/api\/ai\/test-generation$/, async (req) => {
+  const b = await json(req), ns = req.user?.id || null;
+  const id = str(b.provider, 20);
+  if (!TEXT_PROVIDERS[id]) throw httpErr(400, 'Choose a text provider.');
+  const prompt = str(b.prompt, 2000).trim();
+  if (!prompt) throw httpErr(400, 'Type a prompt.');
+  const model = b.model ? str(b.model, 80) : publicProviders(ns).providers[id]?.model || undefined;
+  try {
+    const r = await chatFull(id, { system: 'You write short original stories for blocky Roblox-style story videos. Plain text, no markdown.', user: prompt, model, json: false, maxTokens: 700, timeoutMs: 90000, ns });
+    return { ok: true, provider: TEXT_PROVIDERS[id].name, model: r.model, ms: r.ms, usage: r.usage, text: r.text };
+  } catch (e) { return { ok: false, provider: TEXT_PROVIDERS[id].name, model: model || TEXT_PROVIDERS[id].model, kind: e.kind || 'unknown', status: e.status || null, error: e.message }; }
+});
+// BloxStash AI status: what the app itself can do right now (Claude Code is an optional developer tool, never required)
+route('GET', /^\/api\/ai\/status$/, async (req) => {
+  const ns = req.user?.id || null, prov = publicProviders(ns).providers;
+  let skills; try { skills = verifyRequiredSkills(); } catch (e) { skills = { ok: false, skills: [], error: e.message }; }
+  const eng = engineStatus(false).items, it = (k) => eng.find((x) => x.key === k) || {};
+  const text = Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, state: prov[id]?.status?.state || (prov[id]?.saved ? 'untested' : 'none'), isDefault: !!prov[id]?.isDefault }));
+  const ready = text.filter((x) => x.saved && x.state === 'connected');
+  const routes = await writerRoutes(ns);
+  return {
+    skillPack: { ok: skills.ok, detail: (skills.skills || []).map((x) => `${x.name} ${x.ok ? 'installed' : 'NOT OK'}`).join(', ') || skills.error },
+    aiProvider: { ok: ready.length > 0, detail: ready.length ? ready.map((x) => x.name + (x.isDefault ? ' (default)' : '')).join(', ') + ' connected' : text.some((x) => x.saved) ? 'key saved but not tested: press Test Connection' : 'no provider connected yet' },
+    storyGenerator: { ok: skills.ok && ready.length > 0, detail: skills.ok && ready.length ? 'skill files of roblox-in-this-town + roblox-reels are given to the connected provider' : 'needs the skill pack and one connected provider' },
+    characterGenerator: { ok: true, detail: 'CharacterFactory in the roblox-reels template (local, no AI key needed)' },
+    renderer: { ok: !!it('npm').ok && !!it('ffmpeg').ok, detail: 'three.js + React Three Fiber + Remotion + FFmpeg on this PC' },
+    captions: { ok: skills.ok && !!it('pypkgs').ok, detail: 'captions skill: faster-whisper word timing + captions.py' },
+    worker: { ok: true, detail: `online, pid ${process.pid}` },
+    claudeCode: { optional: true, ready: !!routes.cli.ready, detail: routes.cli.ready ? `developer option available (${routes.cli.version})` : 'not used (optional developer tool)' },
+    dailyLimitDefault: DEFAULT_DAILY_LIMIT,
+  };
+});
 route('GET', /^\/api\/video-projects\/([\w-]+)\/production-record$/, async (req, m) => { getProject(m[1]); return readRecord(m[1]); });
 route('GET', /^\/api\/video-projects\/([\w-]+)$/, (req, m) => {
   const p = getProject(m[1]);
@@ -168,7 +236,16 @@ route('PUT', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
   const b = await json(req);
   const p = getProject(m[1]); // loaded after the body: a story-writer save made meanwhile is not overwritten
   const lib = library();
-  for (const k of ['title', 'premise', 'tone', 'ending', 'language']) if (k in b) p[k] = str(b[k], k === 'premise' ? 4000 : 120);
+  // no manual "ending" any more: the story writer decides the conclusion (an old project's saved ending stays in its file, unused)
+  for (const k of ['title', 'premise', 'tone', 'language']) if (k in b) { const v = str(b[k], k === 'premise' ? 4000 : 120); if (v !== p[k] && p.fieldOrigin?.[k]) p.fieldOrigin[k] = 'edited'; p[k] = v; }
+  if (b.brief && typeof b.brief === 'object') {
+    p.brief = p.brief || {};
+    for (const k of ['hook', 'genre', 'keywords', 'direction', 'structure', 'mainIdea', 'inspiration']) {
+      const v = b.brief[k];
+      if (typeof v !== 'string' || v === p.brief[k]?.value) continue; // only a real text change marks a field as edited
+      p.brief[k] = { value: str(v, 1200), origin: 'edited' }; p.fieldOrigin = { ...(p.fieldOrigin || {}), [k]: 'edited' };
+    }
+  }
   if (b.format) p.format = b.format === 'In This World' ? 'In This World' : 'In This Town';
   if (b.visibility && req.user && p.ownerId === req.user.id) p.visibility = b.visibility === 'shared' ? 'shared' : 'private';
   if ('targetSeconds' in b) p.targetSeconds = clampTarget(b.targetSeconds);
@@ -178,6 +255,7 @@ route('PUT', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
   if (b.output) p.output = { ...p.output, preset: PRESETS[b.output.preset] ? b.output.preset : p.output.preset, gl: ['angle', 'swangle'].includes(b.output.gl) ? b.output.gl : p.output.gl };
   if (b.captions) p.captions = { maxWords: Math.max(1, Math.min(3, Number(b.captions.maxWords) || 3)), keys: str(b.captions.keys, 200).toUpperCase(), case: b.captions.case === 'lower' ? 'lower' : 'upper', y: Math.max(0.5, Math.min(0.8, Number(b.captions.y) || 0.715)), size: Math.max(0.02, Math.min(0.05, Number(b.captions.size) || 0.032)), maxWidth: Math.max(0.4, Math.min(0.68, Number(b.captions.maxWidth) || 0.64)) };
   const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+  if (b.music) p.music = cleanMusic(b.music, p.music || MUSIC_DEFAULT);
   if (b.audio) p.audio = { voiceGain: num(b.audio.voiceGain, 1, 0, 2), musicGain: num(b.audio.musicGain, 0.55, 0, 1.5), sfxGain: num(b.audio.sfxGain, 0.5, 0, 1.5), fade: num(b.audio.fade, 1.3, 0, 5), musicFile: b.audio.removeMusic ? '' : p.audio.musicFile };
   if ('script' in b) {
     const s = str(b.script, 8000).split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
@@ -219,6 +297,19 @@ route('POST', /^\/api\/video-projects\/([\w-]+)\/music$/, async (req, m) => {
   p.audio.musicFile = 'user-music' + ext;
   return saveProject(p);
 });
+// Background music profile (Reference Track): the YouTube link is a reference only; the audio is a file the user uploads
+route('GET', /^\/api\/music$/, () => musicProfile());
+route('PUT', /^\/api\/music$/, async (req) => saveMusicMeta(await json(req)));
+route('POST', /^\/api\/music\/file$/, async (req) => saveMusicFile(await body(req, 80e6), req.headers['content-type']));
+route('DELETE', /^\/api\/music\/file$/, () => deleteMusicFile());
+route('GET', /^\/api\/music\/file$/, (req, m, q, res) => {
+  const f = musicFilePath(); if (!f) throw httpErr(404, 'no audio file uploaded');
+  const type = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac' }[path.extname(f)] || 'application/octet-stream';
+  const size = fs.statSync(f).size, range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+  if (range) { const a = range[1] ? Number(range[1]) : 0, z = range[2] ? Math.min(Number(range[2]), size - 1) : size - 1; res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${a}-${z}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': z - a + 1 }); fs.createReadStream(f, { start: a, end: z }).pipe(res); }
+  else { res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' }); fs.createReadStream(f).pipe(res); }
+  return undefined;
+});
 route('GET', /^\/api\/video-projects\/([\w-]+)\/plan$/, (req, m) => readJSON(path.join(projectDir(m[1]), 'src', 'bx', 'plan.json'), null) || (() => { throw httpErr(404, 'no plan yet'); })());
 route('GET', /^\/api\/video-projects\/([\w-]+)\/output$/, (req, m) => {
   const p = getProject(m[1]);
@@ -238,6 +329,104 @@ route('GET', /^\/api\/video-projects\/([\w-]+)\/files\/(.+)$/, (req, m, q, res) 
     fs.createReadStream(f, { start: s, end: e }).pipe(res);
   } else { res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' }); fs.createReadStream(f).pipe(res); }
   return undefined;
+});
+// ------------------------------------------------------------------ Schedule calendar (schedule.js) + Home feed (home.js)
+route('GET', /^\/api\/schedule$/, () => sched.listEntries());
+route('GET', /^\/api\/schedule\/videos$/, () => ({ items: sched.schedulable() }));
+route('PUT', /^\/api\/schedule\/settings$/, async (req) => sched.saveSettings(await json(req)));
+route('POST', /^\/api\/schedule$/, async (req) => sched.createEntry(await json(req)));
+route('POST', /^\/api\/schedule\/import-legacy$/, async (req) => sched.importLegacy((await json(req)).items));
+route('PATCH', /^\/api\/schedule\/([\w-]+)$/, async (req, m) => sched.updateEntry(m[1], await json(req)));
+route('DELETE', /^\/api\/schedule\/([\w-]+)$/, (req, m) => sched.deleteEntry(m[1]));
+// ------------------------------------------------------------------ Remake (remake.js)
+route('GET', /^\/api\/remake\/sources$/, () => remake.sources());
+route('POST', /^\/api\/remake\/import$/, (req) => remake.importVideo(req));
+route('GET', /^\/api\/remake\/([\w-]+)$/, (req, m) => remake.detail(m[1]));
+route('DELETE', /^\/api\/remake\/([\w-]+)$/, (req, m) => remake.removeSource(m[1]));
+route('POST', /^\/api\/remake\/([\w-]+)\/analyze$/, async (req, m) => { const b = await json(req); return remake.analyze(m[1], { force: !!b.force, another: !!b.another }); });
+route('POST', /^\/api\/remake\/([\w-]+)\/select$/, async (req, m) => { const b = await json(req); return remake.choose(m[1], b.t, true); });
+route('POST', /^\/api\/remake\/([\w-]+)\/hook$/, async (req, m) => remake.hook(m[1], { force: !!(await json(req)).force }));
+route('POST', /^\/api\/remake\/([\w-]+)\/confirm$/, (req, m) => remake.confirm(m[1]));
+route('PUT', /^\/api\/remake\/([\w-]+)\/settings$/, async (req, m) => remake.saveSettings(m[1], await json(req)));
+route('GET', /^\/api\/remake\/([\w-]+)\/file\/([\w.-]+)$/, (req, m, q, res) => { const f = remake.filePath(m[1], m[2]); res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(f).size, 'Cache-Control': 'no-cache' }); fs.createReadStream(f).pipe(res); return undefined; });
+route('GET', /^\/api\/remake\/([\w-]+)\/video$/, (req, m, q, res) => {
+  const f = remake.sourceVideo(m[1]); const size = fs.statSync(f).size;
+  const type = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska' }[path.extname(f)] || 'video/mp4';
+  const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+  if (r) { const s0 = Number(r[1]), e = r[2] ? Number(r[2]) : size - 1; res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${s0}-${e}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': e - s0 + 1 }); fs.createReadStream(f, { start: s0, end: e }).pipe(res); }
+  else { res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' }); fs.createReadStream(f).pipe(res); }
+  return undefined;
+});
+const remaking = new Set();
+route('POST', /^\/api\/remake\/([\w-]+)\/project$/, async (req, m) => {
+  const d = remake.detail(m[1]);
+  if (d.remake?.projectId) { try { return { project: getProject(d.remake.projectId), duplicate: true }; } catch { /* project deleted: make a new one */ } }
+  if (remaking.has(m[1])) throw httpErr(409, 'This remake project is already being created.');
+  remaking.add(m[1]);
+  try {
+    const b = await json(req);
+    const set = remake.saveSettings(m[1], b);
+    if (!set.prompt) throw httpErr(400, 'Describe your remake (what changes, what stays) first.');
+    const np = newProduction({ title: str(b.title, 120) || `Remake: ${d.source.title}`.slice(0, 120), premise: `${set.prompt}${set.keep ? `
+Keep from the source: ${set.keep}` : ''}${set.change ? `
+Change: ${set.change}` : ''}
+(Original story inspired by a source video: new characters, script and events; nothing is copied.)`, tone: set.tone || undefined, targetSeconds: set.targetSeconds, source: 'remake' }, req.user);
+    const p = getProject(np.id);
+    p.remakeRef = { sourceId: m[1], title: d.source.title, kind: d.source.kind, thumbAt: d.selection?.t ?? null, thumbManual: !!d.selection?.manual };
+    p.fieldOrigin = { title: b.title ? 'edited' : 'inferred', premise: 'edited' };
+    saveProject(p);
+    remake.linkProject(m[1], p.id);
+    let writer = null, writerError = null;
+    if (b.writeStory) { try { writer = await startStoryWriter(p.id, 'generate', 'auto', req.user?.id || null); } catch (e) { writerError = e.message; } }
+    return { project: getProject(p.id), duplicate: false, writer, writerError };
+  } finally { remaking.delete(m[1]); }
+});
+// ------------------------------------------------------------------ Character from image (chargen.js)
+route('POST', /^\/api\/chargen\/analyze$/, async (req, m, q) => chargen.analyzeImage(await body(req, 12e6), { mode: q.get('mode') === 'procedural' ? 'procedural' : 'auto' }));
+route('GET', /^\/api\/chargen\/image\/(img-[a-f0-9]{16})$/, (req, m, q, res) => { const f = chargen.imagePath(m[1], q.get('bands') === '1'); res.writeHead(200, { 'Content-Type': f.endsWith('.png') ? 'image/png' : f.endsWith('.webp') ? 'image/webp' : 'image/jpeg', 'Content-Length': fs.statSync(f).size }); fs.createReadStream(f).pipe(res); return undefined; });
+route('POST', /^\/api\/chargen\/save$/, async (req) => chargen.saveCharacter(await json(req)));
+route('GET', /^\/api\/home\/feed$/, (req, m, q) => homeFeed(Math.max(1, Math.min(48, Number(q.get('limit')) || 12))));
+// ------------------------------------------------------------------ Radar (YouTube Data API, user's own key; see radar.js)
+const rq = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw radar.radarError(e); } };
+route('GET', /^\/api\/radar\/status$/, () => ({ configured: !!publicProviders().providers.youtube?.saved, settings: radar.radarSettings(), quota: radar.quota(), method: radar.SCORE_METHOD, sorts: Object.fromEntries(Object.entries(radar.SORTS).map(([k, v]) => [k, v.label])), state: radar.state() }));
+route('PUT', /^\/api\/radar\/settings$/, async (req) => radar.saveRadarSettings(await json(req)));
+route('GET', /^\/api\/radar\/search$/, rq((req, m, q) => radar.search(Object.fromEntries(q))));
+route('GET', /^\/api\/radar\/videos\/([\w-]{11})$/, (req, m) => radar.video(m[1]));
+route('POST', /^\/api\/radar\/videos\/([\w-]{11})\/refresh$/, rq((req, m) => radar.refreshVideo(m[1])));
+route('GET', /^\/api\/radar\/compare$/, (req, m, q) => ({ items: radar.compare(String(q.get('ids') || '').split(',')) }));
+route('GET', /^\/api\/radar\/state$/, () => radar.state());
+route('PUT', /^\/api\/radar\/state$/, async (req) => radar.saveState(await json(req)));
+route('GET', /^\/api\/radar\/thumb\/([\w-]{11})$/, async (req, m, q, res) => {
+  const f = await radar.thumbFile(m[1]);
+  res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(f).size, 'Cache-Control': 'private, max-age=86400' });
+  fs.createReadStream(f).pipe(res);
+  return undefined;
+});
+// Send to Video Maker: one new project per video and click (a repeat within 2 minutes returns the same project)
+const sending = new Map();
+route('POST', /^\/api\/radar\/videos\/([\w-]{11})\/send$/, async (req, m) => {
+  const r = radar.video(m[1]);
+  const b = await json(req);
+  const recent = listProjects().find((p) => p.radarRef?.videoId === r.id && Date.now() - Date.parse(p.createdAt) < 120000);
+  if (recent) return { project: getProject(recent.id), duplicate: true, writer: null };
+  if (sending.has(r.id)) return { project: getProject(await sending.get(r.id)), duplicate: true, writer: null };
+  const work = (async () => {
+    const lib = library();
+    const brief = radarBrief(r, lib, b);
+    const np = newProduction({ title: brief.title.value, premise: brief.premise.value, tone: brief.tone.value, targetSeconds: brief.targetSeconds.value, castIds: brief.castIds.value, worldId: brief.worldId.value, source: 'radar' }, req.user);
+    const p = getProject(np.id);
+    p.brief = Object.fromEntries(Object.entries(brief).filter(([k]) => !['title', 'premise', 'tone', 'targetSeconds', 'castIds', 'worldId'].includes(k)));
+    p.fieldOrigin = Object.fromEntries(Object.entries(brief).map(([k, v]) => [k, v.origin]));
+    p.radarRef = { videoId: r.id, platform: r.platform, url: r.url, title: r.title, channel: r.channel, publishedAt: r.publishedAt, durationS: r.durationS, thumb: r.thumb, metrics: Object.fromEntries(Object.entries(r.metrics).map(([k, v]) => [k, v.value])), viralScore: r.score.value, scoreParts: r.score.components, observedAt: r.observed.latest, sentAt: now() };
+    saveProject(p);
+    try { await radar.thumbFile(r.id); fs.copyFileSync(path.join(ENGINE, 'radar', 'thumbs', `${r.id}.jpg`), path.join(projectDir(p.id), 'story', 'radar-source.jpg')); } catch { /* thumbnail optional */ }
+    return p.id;
+  })();
+  sending.set(r.id, work);
+  let id; try { id = await work; } finally { sending.delete(r.id); }
+  let writer = null, writerError = null;
+  if (b.writeStory !== false) { try { writer = await startStoryWriter(id, 'generate', 'auto', req.user?.id || null); } catch (e) { writerError = e.message; } }
+  return { project: getProject(id), duplicate: false, writer, writerError };
 });
 route('POST', /^\/api\/video-projects\/([\w-]+)\/open-folder$/, (req, m) => { const d = projectDir(m[1]); spawnSync('explorer.exe', [d]); return { opened: d }; });
 
@@ -283,7 +472,14 @@ route('GET', /^\/api\/video-jobs\/([\w-]+)$/, (req, m) => getJob(m[1]));
 route('POST', /^\/api\/video-jobs\/([\w-]+)\/(pause|resume|cancel)$/, (req, m) => control(m[1], m[2]));
 route('GET', /^\/api\/video-jobs\/([\w-]+)\/logs$/, (req, m) => ({ log: jobLog(m[1]) }));
 
+// Generate Full Video (fullvideo.js): one click -> story (if missing) -> the existing pipeline steps -> saved video
+route('POST', /^\/api\/video-projects\/([\w-]+)\/full$/, async (req, m) => { const b = await json(req); getProject(m[1]); return fullvideo.start(m[1], { via: ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', retry: !!b.retry, ns: req.user?.id || null }); });
+route('GET', /^\/api\/video-projects\/([\w-]+)\/full$/, (req, m) => fullvideo.status(m[1]));
+route('POST', /^\/api\/video-projects\/([\w-]+)\/full\/(pause|resume|cancel)$/, (req, m) => fullvideo.act(m[1], m[2]));
+route('GET', /^\/api\/video-projects\/([\w-]+)\/full\/logs$/, (req, m) => fullvideo.logs(m[1]));
+
 recover();
+fullvideo.recoverRuns();
 // online: renders that a restart interrupted continue by themselves (finished steps and frames are reused)
 if (CLOUD) for (const p of listProjects()) for (const j of readJSON(path.join(projectDir(p.id), 'logs', 'jobs.json'), [])) if (j.state === 'interrupted') { try { control(j.id, 'resume'); console.log('resumed', j.id); } catch (e) { console.log('resume failed', j.id, e.message); } }
 useEnvReader(envKey);
@@ -303,14 +499,40 @@ route('PUT', /^\/api\/engine\/style$/, async (req) => {
   if (b.projectId) { const p = getProject(str(b.projectId, 60)); p.style = { ...saved }; if (p.stages?.stills_approved?.state === 'done') p.stages.stills_approved = { state: 'pending', at: now(), note: 'visual style changed: regenerate and approve the stills' }; project = saveProject(p); }
   return { saved, project: project ? { id: project.id, style: project.style } : null };
 });
+// Thumbnail Maker: best-moment analysis of the real video, candidates, any-frame selection, text, crop and zoom
+const TV = '^\\/api\\/video-projects\\/([\\w-]+)\\/versions\\/(\\d+)\\/thumbnail';
+const thumbBusy = new Set();
+async function thumbJob(key, fn) { if (thumbBusy.has(key)) throw httpErr(409, 'this thumbnail is already being processed'); thumbBusy.add(key); try { return await fn(); } finally { thumbBusy.delete(key); } }
+route('GET', new RegExp(TV + '$'), (req, m) => { getProject(m[1]); return thumbs.getMeta(m[1], Number(m[2])); });
+route('POST', new RegExp(TV + '\\/analyze$'), async (req, m) => { const b = await json(req); getProject(m[1]); return thumbJob(m[1] + m[2], () => thumbs.analyze(m[1], Number(m[2]), { force: !!b.force })); });
+route('POST', new RegExp(TV + '\\/select$'), async (req, m) => { const b = await json(req); getProject(m[1]); return thumbJob(m[1] + m[2], () => thumbs.select(m[1], Number(m[2]), { frame: b.frame, manual: true })); });
+route('POST', new RegExp(TV + '\\/edit$'), async (req, m) => { const b = await json(req); getProject(m[1]); return thumbJob(m[1] + m[2], () => thumbs.build(m[1], Number(m[2]), { text: b.text, framing: b.framing })); });
+route('GET', new RegExp(TV + '\\/file\\/([\\w.-]+)$'), (req, m, q, res) => {
+  getProject(m[1]);
+  const f = thumbs.thumbFile(m[1], Number(m[2]), m[3]);
+  const type = f.endsWith('.png') ? 'image/png' : f.endsWith('.json') ? 'application/json' : 'image/jpeg';
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': fs.statSync(f).size, 'Cache-Control': 'no-cache', ...(q.get('download') ? { 'Content-Disposition': `attachment; filename="${m[1]}-v${m[2]}-${m[3]}"` } : {}) });
+  fs.createReadStream(f).pipe(res);
+  return undefined;
+});
+// videos finished before this feature get their best-moment thumbnail once, in the background, one at a time
+setTimeout(async () => {
+  for (const p of listProjects()) for (const v of p.versions || []) {
+    if (!v.passed || fs.existsSync(thumbs.metaFile(p.id, v.v)) || !fs.existsSync(path.join(projectDir(p.id), 'out', 'final', `v${v.v}`, 'clean.mp4'))) continue;
+    try { const t = await thumbJob(p.id + v.v, () => thumbs.analyze(p.id, v.v, { log: console.log })); console.log(`thumbnail ${p.id} v${v.v}: frame ${t.selected.frame} score ${t.selected.score}`); }
+    catch (e) { console.log(`thumbnail ${p.id} v${v.v} failed (video kept): ${e.message}`); }
+  }
+}, 15000);
 autoPostRoutes(route, { json, httpErr });
 startScheduler();
+radar.startMonitor((m) => console.log(m));
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const send = (code, v) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(v)); };
   try {
     if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host)) return send(421, { error: 'wrong host' });
     if (url.pathname === '/healthz') return send(200, { ok: true });
+    if (url.pathname === '/health') { const h = health(); return send(h.status === 'offline' ? 503 : 200, h); }
     const tok = String(req.headers['x-worker-token'] || '');
     if (tok.length !== TOKEN.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(TOKEN))) return send(401, { error: 'unauthorized' });
     const method = req.method === 'HEAD' ? 'GET' : req.method;
@@ -325,4 +547,39 @@ const server = http.createServer(async (req, res) => {
     return send(Number.isInteger(e.code) ? e.code : 500, { error: e.message || String(e) });
   }
 });
+// Real health: every value below is measured now (cached engine check at most 30 s old), never a fixed "online".
+const STARTED = Date.now(), VERSION = readJSON(path.join(ROOT, 'package.json'), {}).version || '0';
+let stopping = false;
+function health() {
+  const checks = {};
+  try { const v = verifyRequiredSkills(); checks.skills = { ok: v.ok, detail: v.skills.map((x) => `${x.name} ${x.ok ? 'ok' : 'NOT OK'}`).join(', ') }; } catch (e) { checks.skills = { ok: false, detail: e.message }; }
+  const eng = engineStatus(false).items;
+  const it = (k) => eng.find((x) => x.key === k) || { ok: false, value: 'not checked' };
+  checks.ffmpeg = { ok: it('ffmpeg').ok, detail: it('ffmpeg').value };
+  checks.python = { ok: it('python').ok && it('pypkgs').ok, detail: `${it('python').value}; ${it('pypkgs').value}` };
+  checks.renderer = { ok: it('npm').ok, detail: it('npm').value };
+  try { const t = path.join(PROJECTS, '.health-write-test'); fs.writeFileSync(t, String(Date.now())); fs.rmSync(t); checks.storage = { ok: true, detail: PROJECTS }; } catch (e) { checks.storage = { ok: false, detail: `project folder not writable: ${e.message}` }; }
+  let q = null; try { q = queueStats(); checks.queue = { ok: true, detail: `${q.running} running, ${q.queueLength} waiting` }; } catch (e) { checks.queue = { ok: false, detail: `job files unreadable: ${e.message}` }; }
+  const render = checks.skills.ok && checks.ffmpeg.ok && checks.python.ok && checks.renderer.ok && checks.storage.ok && checks.queue.ok;
+  return {
+    status: stopping ? 'stopping' : render ? 'online' : 'degraded', service: 'bloxstash-worker', version: VERSION,
+    timestamp: new Date().toISOString(), uptimeSeconds: Math.round((Date.now() - STARTED) / 1000), pid: process.pid, address: `http://127.0.0.1:${PORT}`,
+    capabilities: { videoRendering: render, videoExport: checks.ffmpeg.ok && checks.storage.ok, download: checks.storage.ok, autoPost: true },
+    checks, jobs: q,
+  };
+}
+route('GET', /^\/api\/worker\/status$/, () => health());
+route('POST', /^\/api\/worker\/shutdown$/, () => { setTimeout(() => shutdown('requested by the app'), 100); return { stopping: true }; });
+function shutdown(why) {
+  if (stopping) return; stopping = true;
+  console.log(`worker stopping (${why}): no new jobs, running render saved as interrupted`);
+  try { checkpointAll(); } catch (e) { console.log('checkpoint failed:', e.message); }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('uncaughtException', (e) => console.log('worker error (kept running):', e.stack || e.message));
+process.on('unhandledRejection', (e) => console.log('worker promise error (kept running):', e?.stack || e));
+server.on('error', (e) => { if (e.code === 'EADDRINUSE') { console.log(`port ${PORT} is already used: another BloxStash worker is running, so this one exits`); process.exit(3); } throw e; });
 server.listen(PORT, '127.0.0.1', () => console.log(`BloxStash video worker on http://127.0.0.1:${PORT}`));

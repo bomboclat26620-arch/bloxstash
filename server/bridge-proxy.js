@@ -26,7 +26,7 @@ export function bridgeProxy({ port, match, strip = '', tokenFile, header, name, 
         let token = '';
         try { token = fs.readFileSync(tokenFile, 'utf8').trim(); } catch { return deny(503, down); }
         const headers = { [header]: token, host: `127.0.0.1:${port}` };
-        for (const h of ['content-type', 'content-length', 'range']) if (req.headers[h]) headers[h] = req.headers[h];
+        for (const h of ['content-type', 'content-length', 'range', 'x-file-name']) if (req.headers[h]) headers[h] = req.headers[h];
         const up = http.request({ host: '127.0.0.1', port, method: req.method, path: strip ? req.url.slice(strip.length) : req.url, headers }, (r) => {
           res.writeHead(r.statusCode, Object.fromEntries(Object.entries(r.headers).filter(([k]) => ['content-type', 'content-length', 'content-range', 'accept-ranges', 'cache-control', 'content-disposition', 'location'].includes(k))));
           r.pipe(res);

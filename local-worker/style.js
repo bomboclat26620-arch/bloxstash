@@ -9,17 +9,17 @@ export const PRESETS = {
   'classic-roblox-story-cinematic': {
     id: 'classic-roblox-story-cinematic',
     name: 'CLASSIC ROBLOX STORY CINEMATIC',
-    description: 'A colorful, stylized, blocky Roblox storytelling aesthetic featuring cuboid characters, pastel architecture, cobblestone environments, dark geometric outlines, warm sunlight and cinematic vertical composition.',
+    description: 'A colorful, polished, blocky Roblox storytelling aesthetic: real 3D avatars with soft plastic shading and no black outlines, pastel architecture, cobblestone environments, warm sunlight with soft shadows and cinematic vertical composition.',
     defaultFor: ['In This Town', 'In This World'],
-    settings: { outline: 1, shadow: 0.85, warmth: 0.6, saturation: 1, head: 1, complexity: 'normal', fov: 1 },
+    settings: { outline: 0, shadow: 0.85, warmth: 0.6, saturation: 1, head: 1, complexity: 'normal', fov: 1, material: 'polished' },
   },
 };
 export const DEFAULT_PRESET = 'classic-roblox-story-cinematic';
 const FILE = path.join(ENGINE, 'style.json');
 
 // knob ranges (the UI uses the same limits)
+// (no outline or toon knob: black outlines are permanently off, see cleanStyle and kit.ts RENDER)
 export const KNOBS = {
-  outline: { label: 'Outline thickness', min: 0, max: 2, step: 0.1 },
   shadow: { label: 'Shadow strength', min: 0, max: 1, step: 0.05 },
   warmth: { label: 'Lighting temperature (cool to warm)', min: 0, max: 1, step: 0.05 },
   saturation: { label: 'Color saturation', min: 0.6, max: 1.4, step: 0.05 },
@@ -29,6 +29,9 @@ export const KNOBS = {
 };
 
 export function cleanStyle(s = {}) {
+  // Black outlines are permanently off (user rule 2026-12-09): whatever a saved style, project snapshot, preset or
+  // request says, the result is outline 0 + material polished. The renderer enforces the same (kit.ts RENDER).
+  if (!s || typeof s !== 'object') s = {};
   const base = PRESETS[s.preset] ? s.preset : DEFAULT_PRESET;
   const d = PRESETS[base].settings;
   const out = { preset: base };
@@ -36,6 +39,7 @@ export function cleanStyle(s = {}) {
     if (r.options) out[k] = r.options.includes(s[k]) ? s[k] : d[k];
     else { const n = Number(s[k]); out[k] = Number.isFinite(n) ? Math.max(r.min, Math.min(r.max, n)) : d[k]; }
   }
+  out.outline = 0; out.material = 'polished';
   return out;
 }
 export const savedStyle = () => cleanStyle(readJSON(FILE, {}));

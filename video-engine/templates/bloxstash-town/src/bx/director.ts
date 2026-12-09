@@ -90,32 +90,38 @@ export class Director {
       else c.root.rotation.y = b?.yaw ?? 0;
       (POSES[walking ? (b?.pose === "run" ? "run" : "walk") : b?.pose || "idle"] || POSES.idle)(c, f);
       if (b?.headUp) c.head.rotation.x = -b.headUp;
-      if (!walking && !frozen) c.hips.position.y += Math.sin(f * 0.09 + ci) * 0.03;
       const e: Expr = b?.expr || "neutral";
       const tk = talking(f, b?.talk);
       if ((b?.talk || []).some(([x, y]) => f >= x && f < y) && (!b?.pose || b.pose === "idle") && !walking) { c.armR.rotation.x = -0.35; c.elbowR.rotation.x = -0.9 - Math.sin(f * 0.27) * 0.3; c.head.rotation.y = Math.sin(f * 0.11) * 0.08; } // speaking hands
       c.setFace(e, tk, e !== "wink" && !frozen && blinkAt(f, ci * 0.37 + 0.2));
     });
 
-    const look = (plan.looks || []).find((x) => f >= x.from && f < x.to);
+    // Background people: STATIONARY unless the plan has an explicit crowd action (motion policy, BlockViral V3).
+    // No wandering loops, no idle bob, no turning, no gestures. A crowd run moves them away from the main character and
+    // they stay where the run ended; a cheer / turn lasts only its window.
+    const crowd = plan.crowd || [];
+    const hero = plan.cast[0]?.home || [0, 0];
     plan.extras.forEach((e, i) => {
       const c = w.extras[i];
       rest(c);
       let [x, z] = e.at;
-      if (e.loop) {
-        const a = f * 0.012 + e.seed;
-        x += Math.cos(a) * e.loop; z += Math.sin(a) * e.loop;
-        c.root.position.set(x, 0, z);
-        c.root.rotation.y = -a + Math.PI;
-        POSES.walk(c, f + e.seed * 10);
-      } else {
-        c.root.position.set(x, 0, z);
-        if (look) faceTo(c, look.at[0], look.at[1]);
-        else if (e.faceTo) faceTo(c, e.faceTo[0], e.faceTo[1]);
-        if (!frozen) c.hips.position.y = Math.sin(f * 0.09 + e.seed) * 0.03;
+      let yaw: number | null = null;
+      const away = [x - hero[0], z - hero[1]], len = Math.hypot(away[0], away[1]) || 1, ux = away[0] / len, uz = away[1] / len;
+      for (const a of crowd) {
+        if (a.action !== "run" || f < a.from) continue;
+        const t = Math.min(1, (f - a.from) / Math.max(1, a.to - a.from));
+        x += ux * 9 * t; z += uz * 9 * t;
+        if (f < a.to) { yaw = Math.atan2(ux, uz); POSES.run(c, f + e.seed * 10); }
       }
+      c.root.position.set(x, 0, z);
+      const act = crowd.find((a) => f >= a.from && f < a.to && a.action !== "run");
+      if (yaw !== null) c.root.rotation.y = yaw;
+      else if (act?.action === "turn") faceTo(c, hero[0], hero[1]);
+      else if (e.faceTo) faceTo(c, e.faceTo[0], e.faceTo[1]);
+      if (act?.action === "cheer") POSES.cheer(c, f + e.seed * 10);
       c.setFace(frozen ? "suspicious" : e.expr || "neutral", false, !frozen && blinkAt(f, e.seed));
     });
+    w.objects?.update(f, w.cast); // story objects + the actor poses their interactions need (objects.ts)
 
     w.root.updateMatrixWorld(true);
     this.stickers.forEach((s) => poseSticker(s, f));

@@ -1,18 +1,32 @@
-// Shared building blocks: matte toon materials, ink hulls (inverted-hull outlines), canvas textures for
-// signs/faces, sprite stickers. Visual preset "Classic Roblox Story Cinematic": soft 4-step matte ramp, thin dark
-// outlines on characters, building edges, doors, windows and props (never on paving or tiny details).
+// Shared building blocks: surface materials, canvas textures for signs/faces, sprite stickers.
+// Visual preset "Classic Roblox Story Cinematic" v2: polished 3D (physically based materials, soft roughness, natural
+// lighting and shadows) and NO black outlines, permanently (user rule 2026-12-09).
 import * as THREE from "three";
 
-export const INK = "#17131a";
+/** THE central render configuration for every scene, preview, character, still and final video. It is a constant:
+ *  no plan, saved style, character preset, story or project can change it (setStyle() always re-applies it).
+ *  Natural shadows, contact shadows and lighting stay on; only black contour outlines are gone. */
+export const RENDER = Object.freeze({
+  characterOutlines: false,     // inverted-hull black contours around characters: OFF
+  toonOutlines: false,          // cartoon outline hulls on buildings, signs and props: OFF
+  edgeDetectionOutlines: false, // no edge-detection / outline post-processing pass exists in this renderer
+  blackContourMaterials: false, // no black back-face materials are created
+  material: "polished" as const, // MeshStandardMaterial (normal 3D lighting), never the toon ramp
+  naturalShadows: true,         // sun shadow maps + soft contact shadows: ON
+  lighting3d: true,
+});
+export const INK = "#17131a"; // ink colour for drawn details (eyes, brows, sign borders), never for outline geometry
 /** style knobs from plan.style (set once per render by the World before anything is built) */
 export type Style = {
   preset: string; outline: number; shadow: number; warmth: number; saturation: number;
-  head: number; complexity: "low" | "normal" | "high"; fov: number;
+  head: number; complexity: "low" | "normal" | "high"; fov: number; material: "polished" | "toon";
 };
-export const DEFAULT_STYLE: Style = { preset: "classic-roblox-story-cinematic", outline: 1, shadow: 0.85, warmth: 0.6, saturation: 1, head: 1, complexity: "normal", fov: 1 };
+export const DEFAULT_STYLE: Style = { preset: "classic-roblox-story-cinematic", outline: 0, shadow: 0.85, warmth: 0.6, saturation: 1, head: 1, complexity: "normal", fov: 1, material: "polished" };
 export const STYLE: Style = { ...DEFAULT_STYLE };
+/** applies a plan's style; outline and material are always forced from RENDER (an old plan with outline 1 or
+ *  material "toon" renders without outlines anyway) */
 export const setStyle = (s?: Partial<Style>) => {
-  const next = { ...DEFAULT_STYLE, ...(s || {}) };
+  const next = { ...DEFAULT_STYLE, ...(s || {}), outline: 0, material: RENDER.material };
   if (JSON.stringify(next) !== JSON.stringify(STYLE)) { Object.assign(STYLE, next); matCache.clear(); }
 };
 
@@ -34,27 +48,24 @@ export const tint = (color: string) => {
 };
 
 const matCache = new Map<string, THREE.Material>();
-export const toon = (color: string, emissive = 0) => {
-  const k = color + "|" + emissive;
-  if (!matCache.has(k)) {
-    const m = new THREE.MeshToonMaterial({ color: tint(color), gradientMap: grad });
-    if (emissive) { m.emissive = tint(color); m.emissiveIntensity = emissive; }
-    matCache.set(k, m);
-  }
-  return matCache.get(k)!;
-};
-const inkMat = new THREE.MeshBasicMaterial({ color: INK, side: THREE.BackSide });
-
-/** inverted hull with a constant world thickness t (times the preset's outline knob) on every side of a w*h*d box */
-export const ink = (m: THREE.Mesh, w: number, h: number, d: number, t = 0.045) => {
-  const k = t * STYLE.outline;
-  if (k < 0.004) return m;
-  const o = new THREE.Mesh(m.geometry, inkMat);
-  o.scale.set(1 + (2 * k) / w, 1 + (2 * k) / h, 1 + (2 * k) / d);
-  o.castShadow = false; o.receiveShadow = false;
-  m.add(o);
+/** one surface: polished = MeshStandardMaterial (plastic-like Roblox parts: soft highlight, no metal),
+ *  toon = the old 4-step ramp. rough: 0 glossy .. 1 matte (hair and plastic shine a little, cloth is matte). */
+export const surface = (opts: { color?: string | THREE.Color; map?: THREE.Texture; emissive?: number; rough?: number }) => {
+  const color = opts.color === undefined ? new THREE.Color("#ffffff") : typeof opts.color === "string" ? tint(opts.color) : opts.color;
+  const m = STYLE.material === "toon"
+    ? new THREE.MeshToonMaterial({ color, map: opts.map || null, gradientMap: grad })
+    : new THREE.MeshStandardMaterial({ color, map: opts.map || null, roughness: opts.rough ?? 0.72, metalness: 0, envMapIntensity: 0.6 });
+  if (opts.emissive) { m.emissive = opts.color === undefined ? new THREE.Color("#ffffff") : (typeof opts.color === "string" ? tint(opts.color) : opts.color); m.emissiveIntensity = opts.emissive; }
   return m;
 };
+export const toon = (color: string, emissive = 0, rough?: number) => {
+  const k = color + "|" + emissive + "|" + (rough ?? "");
+  if (!matCache.has(k)) matCache.set(k, surface({ color, emissive, rough }));
+  return matCache.get(k)!;
+};
+/** former outline hook (an inverted-hull black contour per block). Disabled by RENDER: it adds nothing to the mesh,
+ *  so no character, building, sign or prop can get a black contour whatever a plan or preset says. */
+export const ink = (m: THREE.Mesh, _w?: number, _h?: number, _d?: number, _t?: number) => m;
 
 const boxGeo = new Map<string, THREE.BoxGeometry>();
 export const geo = (w: number, h: number, d: number) => {

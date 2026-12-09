@@ -209,7 +209,7 @@ export async function generateScript({ provider = 'auto', prompt, style = 'Horro
     let content = '';
     if (chosen === 'openai' || chosen === 'groq') {
       const base = chosen === 'openai' ? 'https://api.openai.com/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions';
-      const model = chosen === 'openai' ? 'gpt-4o-mini' : 'llama-3.3-70b-versatile';
+      const model = chosen === 'openai' ? 'gpt-4o-mini' : 'openai/gpt-oss-120b';
       const response = await request(base, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
@@ -267,7 +267,7 @@ export async function generateStructuredJson({ provider = 'auto', system, user }
   let content = '';
   if (chosen === 'openai' || chosen === 'groq') {
     const base = chosen === 'openai' ? 'https://api.openai.com/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions';
-    const model = chosen === 'openai' ? 'gpt-4o-mini' : 'llama-3.3-70b-versatile';
+    const model = chosen === 'openai' ? 'gpt-4o-mini' : 'openai/gpt-oss-120b';
     const response = await request(base, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },

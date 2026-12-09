@@ -1,6 +1,8 @@
 import './style.css';
 import './studio/studio.css';
 import './reels/reels.css';
+import './reels/thumb.css';
+import './reels/v2.css';
 import './cloud/cloud.css';
 import { boot } from './app.js';
 import { cloudGate } from './cloud/gate.js';

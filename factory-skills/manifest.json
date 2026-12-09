@@ -1,0 +1,83 @@
+{
+ "version": 1,
+ "createdAt": "2026-12-09T00:03:16.766Z",
+ "source": {
+  "repo": "https://github.com/playlikemen/roblox-reels-skill",
+  "commit": "fd5397d9f4dd28640caabd70c4ccf7bcf8c03047",
+  "from": ".cache/roblox-reels-source/skills"
+ },
+ "skills": {
+  "captions": {
+   "id": "captions",
+   "name": "captions",
+   "description": "Make word-synced captions for a short as a SEPARATE green-screen clip (plus optional ProRes 4444 alpha) for After Effects - white uppercase text, black outline, hard drop shadow, 2-3 words at a time, centred low on the frame, kept clear of the YouTube Shorts UI, timed to the narration voice. Use when the user asks for captions, subtitles, \"caption greenscreen\", \"teks ikut suara\", or \"captions skill\" for any short.",
+   "installTo": ".claude/skills/captions",
+   "files": {
+    "LICENSE": "59b4ab03567fbea97bbddbb195857e7ea1f5041330aac9651d3a5d1172765a52",
+    "SKILL.md": "0e39708208108c56eb8b3b5de2f12d19bd17dbcc1a46f6768db4531a3575dfd8"
+   },
+   "factoryVersion": "fd5397d"
+  },
+  "roblox-in-this-town": {
+   "id": "roblox-in-this-town",
+   "name": "roblox-in-this-town",
+   "description": "Know-how and workflow for making viral-quality vertical (9:16) narrated Roblox story shorts (\"In this town, ...\" and similar) with Claude driving Roblox Studio over MCP - what goes viral and what does not (measured), how to build places, characters, faces, acting, camera moves, effects, voice, captions and quality checks, and the known pitfalls with their fixes. Use when the user wants to make Roblox story videos, an \"In this town\" short, a Roblox TikTok/YouTube Short with narration, or asks how such videos are made. The user brings the story and their style; this skill gives the technical foundation and measured defaults so the production does not hold the story back.",
+   "installTo": ".claude/skills/roblox-in-this-town",
+   "files": {
+    "LICENSE": "2dc3cdf613c4bc30c816bcb2fd43a57fc3a9f5e69c2712824bc2a02031f4cb9d",
+    "README.md": "ccb1f63a677c7c27a697fdf30d7eaa97e88ed6908a5b90b7ebee787cf5949a90",
+    "SKILL.md": "5a5f1fd8f8696eaea059ccb1ba96f60d294e84fc3a5ebbd45d2833288c20a058",
+    "references/animation_and_effects.md": "032f17d34aebb98e65b33e6cc62f350db5e82435c7ec495f637870b779c13539",
+    "references/camera_and_shots.md": "cd2959c7016dc74d5c567b39a8fa9fb673948bbc31a7b406401988bf62a2c6ac",
+    "references/characters_and_faces.md": "5f725090d7c685997f6fe3f56c95844c8db7cf3115dd398cf6cfbe809ce1786f",
+    "references/craft.md": "bef13d83e66bf5926519ea61f135636405a97a4593a47fe5f197cf56ae29b27f",
+    "references/directing.md": "38fc047829b20993aa76767708647b9cf1f558bb39f700cce16f43bf14f6c73e",
+    "references/pipeline.md": "78a18444fb02b784a3bfde5d1212a8e75aa8155d0f38148a20feff382719de39",
+    "references/story.md": "7e3b2e28daeede40473ff34a918c11c5bc44c68c393ce89a107b43d4d8a956b3",
+    "references/styles.md": "066b2a4f2f4ce74109d3712b1c6f618bd789c6e4f2c88bb0c1af7b4b6c93ea95",
+    "references/troubleshooting.md": "a3a054d84492c2d080a79f6bec2df26d27224d06712d23f49659f8c3fbcddb5c",
+    "references/viral_patterns.md": "74b0c88e357cc1f12ea5d7f1f2a7994f4aabac28dac05b4d7e6b25d0043e34b7",
+    "references/world_and_light.md": "11e139d2d170c3984c88eeb7edbc4779396464934b0fdba4e75d15c8d5954c01"
+   },
+   "factoryVersion": "fd5397d"
+  },
+  "roblox-reels": {
+   "id": "roblox-reels",
+   "name": "roblox-reels",
+   "description": "Make a 30-60 s vertical (9:16) narrated \"In this town, ...\" story reel with original blocky characters, rendered in code with three.js inside Remotion - no Roblox Studio, no AI video generator. Covers the rule-story script, local AI voice, word-synced timing, toon 3D world, drawn faces, comic stickers, music and SFX mix, Shorts-safe captions (burned in plus a separate green-screen and alpha clip), frame-by-frame QA and a swipeable reels page. Use when the user asks for a Roblox-style story reel, an \"In this town\" short, a blocky storytime Short/Reel/TikTok, or says \"use the roblox reels skill\".",
+   "installTo": ".claude/skills/roblox-reels",
+   "files": {
+    "SKILL.md": "5778c86d70aa8ffc671ce2ec58c0e0ede2bfa6d92f8fb86d8982f66956c83f24",
+    "assets/audio/huss-huss-huss.mp3": "e00cd3fc2a1ea00f1f636c1c2003d768a94fcfcae620fe4df5cba476b3209a34",
+    "assets/audio/in-this-town-huss.mp3": "eae9980cd0311f40f22781e8ca694a38288849da508f59213160a973db85e8ed",
+    "assets/audio/numbers-bgm.mp3": "c5996a6e38609f3ac4555f5a2e384c889cc847b457b545efd5baa07ce1cef30f",
+    "references/direction.md": "4e0c6f9e34adb9f6b2ad5d19cc122025c62a2d7feac848a4449c9514d0073b3f",
+    "scripts/build.sh": "6269244f202f63af6fab3597e991ede7b1d55a87599ab3ed445b41ac43221d07",
+    "scripts/captions.py": "7da6b14769807614daa152e9dca4dae4ebba73007a353a9f66c059e056440939",
+    "scripts/mix.py": "bdb4257a3866de3468c033608b09b74b6e1038de3a63ff041b63a2d95326c0f6",
+    "scripts/sheet.sh": "20a56de4e1e15f39bda77ecdbd36efbbfbbeca1c43ebcf27fcbf76bcb0d21117",
+    "scripts/short_qa.py": "0bdbf783d66205a8a3ae2aad1360316d8ac409243bf2cab6674444ac0942598a",
+    "scripts/tts.py": "297436dc98f478b3596f6fe9fa374032e7b753f71cbdd20ef07a22f95fa5fae4",
+    "scripts/words.py": "c3682ffb5e5939adb58d33ffb7ae43216a896b1566f10231b77c06f39cc54407",
+    "templates/hat-town/README.md": "bb0d8d5bc629f2bcc39deef833911c9da99fc1a5abc0413b4258a0edd3c0bdac",
+    "templates/hat-town/audio/cues.md": "10da73fd09d36f72bf523d91f449f90c510b934957eb238be6184073b86189de",
+    "templates/hat-town/package.json": "61d65bfedc3e72685b82c737701b34476ff4f25df2d67466982272bf412c9de3",
+    "templates/hat-town/src/Root.tsx": "f3051b93e59ca49d34a74360db23a784a65884a467cf3cd395e6fd58858509e9",
+    "templates/hat-town/src/hat/HatTown.tsx": "60048368f64bb0aa410797ba403c99e5ad07b4dbbee2980113e76e6396f2f4d6",
+    "templates/hat-town/src/hat/chars.ts": "a9c1416d9f296cf489ec365de420858c970138d79914cc0c532fa3fc37295085",
+    "templates/hat-town/src/hat/kit.ts": "3b5986db9f5cc97c537fd26435ab68f0abea5b64dd21460e1b08aeef79dd1516",
+    "templates/hat-town/src/hat/story.ts": "c04e3a17ca59b969e68d7814892f48f53ce7ddc549f243a92c8f6f62e69d859a",
+    "templates/hat-town/src/hat/words.json": "84b707b23b22f6846e79a97b04eec8a98968b9a52566cf7b7c93c2bf2307027c",
+    "templates/hat-town/src/hat/world.ts": "f455b97ba7d5e79c92e8f56552650c9bafee30647b80f4f5fb89253e22fd086f",
+    "templates/hat-town/src/index.ts": "707a3fbfc572902af1def66be4aa0618954755428a158e3e20ee4ca7a401abf5",
+    "templates/hat-town/stills.mjs": "9959e1caf080de6646e8e7f8b91296026e0688cede9bdff99a2795dddcbda28c",
+    "templates/hat-town/story/script.txt": "b3daa94ed5163f93d783fcc99eb019b724d129254850b10d6d5e0931400780b4",
+    "templates/hat-town/story/voice/words.json": "84b707b23b22f6846e79a97b04eec8a98968b9a52566cf7b7c93c2bf2307027c",
+    "templates/hat-town/tsconfig.json": "2b25f41197b4c231d0fb82cda703c4b6a768a4b8dd17c0a76aa7c5b0daf96d82",
+    "templates/reels-site/index.html": "d597d58efeb55758f469c5d07b1b64c4a0d4d60f4d5cdc5d31f5a268d05eb47f",
+    "templates/reels-site/server.mjs": "1160dd780e990f9ac1d40becf0275a73345718bcf28bc85b8d39ad13548402f2"
+   },
+   "factoryVersion": "fd5397d"
+  }
+ }
+}

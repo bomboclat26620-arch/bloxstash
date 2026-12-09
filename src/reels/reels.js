@@ -41,7 +41,7 @@ export async function mountReels(root, ui) {
   window.addEventListener('beforeunload', V.onUnload);
   await refresh(true);
   V && (V.timer = setInterval(() => {
-    const busy = (V?.p?.job && ['queued', 'running'].includes(V.p.job.state)) || V?.p?.storyWriter?.state === 'running';
+    const busy = (V?.p?.job && ['queued', 'running'].includes(V.p.job.state)) || V?.p?.storyWriter?.state === 'running' || ['running', 'paused'].includes(V?.full?.state) || V?.full?.active;
     if (busy) refresh(false);
   }, 2500));
 }
@@ -54,11 +54,16 @@ async function refresh(full) {
     if (full || !V.style) V.style = await api('/api/engine/style');
     if (full || !V.eng) V.eng = await api('/api/engine/settings').catch((e) => { console.warn('engine settings', e); return null; });
     if (full || !V.ai || V.aiStale) { V.ai = await api('/api/ai/providers').catch(() => null); V.aiStale = false; }
+    if (full || !V.music || V.musicStale) { V.music = await api('/api/music').catch(() => null); V.musicStale = false; }
     const prevId = V.p?.id, wasWriting = V.p?.storyWriter?.state === 'running';
     if (V.projectId && !V.projects.some((p) => p.id === V.projectId)) V.projectId = null;
     if (!V.projectId && V.projects[0]) V.projectId = V.projects[0].id;
     V.p = V.projectId ? await api(`/api/video-projects/${V.projectId}`) : null;
     V.record = V.p ? await api(`/api/video-projects/${V.projectId}/production-record`).catch(() => null) : null;
+    const fullWas = V.full?.state;
+    V.full = V.p ? await api(`/api/video-projects/${V.projectId}/full`).catch(() => null) : null;
+    if (fullWas && fullWas !== V.full?.state && V.full?.state === 'done') { V.ui.toast(`Full video ready: v${V.full.result?.version} saved to My Videos and the Download Center`); }
+    if (fullWas === 'running' && V.full?.state === 'failed') V.ui.toast(`Generate Full Video stopped at "${V.full.error?.stage}": see the progress panel`);
     if (V.p && V.p.id !== prevId) { V.dirty = {}; restoreLocalDraft(); }
     if (wasWriting && V.p?.storyWriter?.state !== 'running') { V.aiStale = true; const st = V.p?.storyWriter?.state; V.ui.toast(st === 'done' ? 'New story version ready: review it, then approve' : st === 'failed' ? 'Story generation failed: your work is unchanged (details in the Story tab)' : 'Story writer stopped'); }
     if (V.p?.hasPlan) {
@@ -99,6 +104,7 @@ function render() {
         <button class="btn small ghost" data-a="full" ${V.plan ? '' : 'disabled'}>⛶ Fullscreen</button>
         <span class="vm-time" id="vmTime">${V.plan ? `${fmt(0)} / ${fmt(V.plan.totalFrames / V.plan.fps)}` : '—'}</span>
       </div>
+      ${p ? genFullButton() : ''}
       <span class="vm-spacer"></span>
       ${reels && !reels.enabled ? '<span class="badge bad">Roblox Reels skill disabled</span>' : ''}
       ${jobBadge(p?.job)}
@@ -110,7 +116,8 @@ function render() {
       </aside>
       <section class="vm-center">
         <div class="vm-preview" id="vmPreview">${V.plan ? '' : previewPlaceholder()}</div>
-        ${p?.job ? progressHTML(p.job) : ''}
+        ${V.full && V.full.state !== 'none' ? fullHTML(V.full) : ''}
+        ${p?.job && p.job.id !== V.full?.jobId ? progressHTML(p.job) : ''}
       </section>
       <aside class="vm-right card">${rightHTML()}</aside>
     </div>
@@ -142,9 +149,35 @@ function progressHTML(j) {
     </div>
   </div>`;
 }
+// ------------------------------------------------------------------ Generate Full Video (worker: fullvideo.js)
+const fullBusy = () => ['running', 'paused'].includes(V?.full?.state) || V?.full?.active;
+function genFullButton(wide = false) {
+  return `<button class="btn vm-genfull" data-a="genfull" ${fullBusy() ? 'disabled' : ''} ${wide ? 'style="width:100%"' : ''} title="Story (if missing), voice, timing, shots, 3D render, captions, QA and save in one click">${fullBusy() ? 'GENERATING…' : 'GENERATE FULL VIDEO'}</button>`;
+}
+const ST_ICON = { done: '✓', running: '●', failed: '✕', pending: '○', skipped: '–' };
+function fullHTML(r) {
+  const cur = r.stages.find((x) => x.state === 'running') || r.stages.find((x) => x.state === 'failed');
+  const doneN = r.stages.filter((x) => x.state === 'done').length;
+  const j = r.job, fr = j?.frames?.kind === 'frames' && j.step === 'frames' ? j.frames : null;
+  const head = r.state === 'done' ? `<b class="ok-t">Finished: v${r.result?.version} (${r.result?.seconds} s) saved</b>` : r.state === 'failed' ? `<b class="bad-t">Stopped at: ${esc(r.stages.find((x) => x.key === r.error?.stage)?.label || r.error?.stage)}</b>` : r.state === 'cancelled' ? '<b>Cancelled</b>' : r.state === 'paused' ? `<b>Paused at: ${esc(cur?.label || '')}</b>` : `<b>${esc(cur?.label || 'Starting…')}</b>`;
+  return `<div class="vm-full card">
+    <div class="row wrap"><span class="eyebrow">GENERATE FULL VIDEO</span>${head}<span class="fine">${doneN} of ${r.stages.length} stages done${j ? ` · job ${esc(j.state)}${j.step ? ' · step ' + esc(j.step) : ''}` : ''}</span></div>
+    ${fr ? `<div class="progress-track"><div style="width:${(100 * fr.done / Math.max(1, fr.total)).toFixed(1)}%"></div></div><p class="fine">3D render: frame ${fr.done} of ${fr.total} (real count from the renderer)${r.eta ? ` · about ${Math.max(1, Math.round(r.eta.seconds / 60))} min left for the frames (${esc(r.eta.basis)})` : ''}</p>` : ''}
+    <ol class="vm-full-stages">${r.stages.map((x, i) => `<li class="st-${x.state}"><span>${ST_ICON[x.state] || '○'}</span><b>${i + 1}. ${esc(x.label)}</b>${x.detail ? ` <small>${esc(x.detail)}</small>` : ''}${x.startedAt && x.finishedAt ? ` <small class="fine">${Math.max(1, Math.round((Date.parse(x.finishedAt) - Date.parse(x.startedAt)) / 1000))} s</small>` : ''}</li>`).join('')}</ol>
+    ${r.error ? `<div class="callout bad"><b>Error:</b> ${esc(r.error.message)}<br><span class="fine">Finished stages are kept. Retry continues from the failed step${r.failedStep ? ` (${esc(r.failedStep)})` : ''}.</span></div>` : ''}
+    ${r.repairs?.length ? `<p class="fine">Automatic repairs: ${r.repairs.map((x) => esc(x.what)).join(' · ')}</p>` : ''}
+    <div class="row wrap">
+      <button class="btn tiny ghost" data-a="fullctl" data-v="pause" ${j && ['running', 'queued'].includes(j.state) ? '' : 'disabled'} title="Stops after the current step; frames already rendered are kept">Pause</button>
+      <button class="btn tiny ghost" data-a="fullctl" data-v="resume" ${j?.state === 'paused' ? '' : 'disabled'}>Resume</button>
+      <button class="btn tiny danger" data-a="fullctl" data-v="cancel" ${j && ['running', 'queued', 'paused'].includes(j.state) ? '' : 'disabled'}>Cancel</button>
+      <button class="btn tiny ghost" data-a="fulllogs" ${r.jobId ? '' : 'disabled'}>View logs</button>
+      ${['failed', 'cancelled'].includes(r.state) ? '<button class="btn tiny" data-a="fullretry">Retry</button>' : ''}
+      ${r.state === 'done' ? '<button class="btn tiny" data-a="fullopen">Open in Download Center</button>' : ''}
+    </div></div>`;
+}
 function previewPlaceholder() {
   const sheet = V.p?.stills?.includes('out/stills/sheet.jpg');
-  return `<div class="vm-empty"><p>${V.p ? 'No 3D plan yet. Approve the story, then "Generate preview" builds the voice, word timing, shot plan and still previews.' : 'Create a project to start.'}</p>${sheet ? `<img src="${fileUrl(V.projectId, 'out/stills/sheet.jpg')}?t=${Date.now()}">` : ''}</div>`;
+  return `<div class="vm-empty"><p>${V.p ? 'No 3D plan yet. Press GENERATE FULL VIDEO to get the finished video in one click, or approve the story and use "Generate preview" to review still previews first.' : 'Create a project to start.'}</p>${sheet ? `<img src="${fileUrl(V.projectId, 'out/stills/sheet.jpg')}?t=${Date.now()}">` : ''}</div>`;
 }
 
 function mountPreviewIfNeeded() {
@@ -221,6 +254,23 @@ function lengthHTML(p) {
     ? `<p class="callout ok">Length PASS: ${d.seconds} s (narration ${d.voiceSeconds} s at pace ${d.speed}; target ${d.target} s).</p>`
     : `<p class="callout warn">Length FAIL: ${d.seconds} s measured, rule 50-60 s. ${d.wordsDelta > 0 ? `Expand by about ${d.wordsDelta} words` : `Shorten by about ${-d.wordsDelta} words`} (about ${d.wordsTarget} words). Press Fit length, review, approve and generate again.</p>`;
 }
+// Radar / Remake origin of each auto-filled field: source = real data of the source video, inferred = BlockViral's
+// reading of it, default = BlockViral default, edited = changed by you (kept: autofill never overwrites it)
+const originTag = (p, k) => { const o = p.fieldOrigin?.[k]; return o ? `<span class="rd-origin" title="${o === 'source' ? 'from the source video' : o === 'inferred' ? 'inferred by BlockViral from the source' : o === 'edited' ? 'changed by you' : 'BlockViral default'}">${esc(o)}</span>` : ''; };
+const BRIEF = [['mainIdea', 'Main idea'], ['hook', 'Opening hook'], ['genre', 'Genre'], ['direction', 'Story direction'], ['structure', 'Story structure'], ['keywords', 'Keywords'], ['inspiration', 'Source / inspiration']];
+function briefHTML(p) {
+  if (!p.brief || !Object.keys(p.brief).length) return '';
+  return `<details class="vm-brief" open><summary><b>Story brief</b> <span class="fine">${p.radarRef ? 'filled from Radar' : p.remakeRef ? 'from Remake' : ''}: each field is labeled source / inferred / default / edited</span></summary>
+    ${BRIEF.filter(([k]) => p.brief[k]).map(([k, l]) => `<label class="field"><span>${l} ${originTag(p, k)}${p.brief[k].note ? ` <span class="fine">${esc(p.brief[k].note)}</span>` : ''}</span>${(p.brief[k].value || '').length > 70 ? `<textarea data-f="brief.${k}" rows="2">${esc(p.brief[k].value)}</textarea>` : `<input data-f="brief.${k}" value="${esc(p.brief[k].value)}">`}</label>`).join('')}</details>`;
+}
+function sourceHTML(p) {
+  const r = p.radarRef, m = p.remakeRef;
+  if (r) return `<div class="callout vm-source"><img src="/api/video-projects/${esc(p.id)}/files/story/radar-source.jpg" alt="" onerror="this.remove()" style="width:120px;border-radius:8px;float:right;margin-left:8px">
+    <b>Radar source</b> <span class="rd-origin">source</span><br>${esc(r.title)} · ${esc(r.channel)}<br><span class="fine">${r.publishedAt ? new Date(r.publishedAt).toLocaleDateString() : ''}${r.metrics?.views != null ? ` · ${Number(r.metrics.views).toLocaleString()} views` : ''}${r.viralScore != null ? ` · viral score ${r.viralScore} (BlockViral)` : ''} · observed ${r.observedAt ? new Date(r.observedAt).toLocaleString() : ''}</span><br>
+    <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Open the original</a> <span class="fine">· Inspiration only: your story, characters and script are original.</span></div>`;
+  if (m) return `<div class="callout vm-source"><img src="/api/video-projects/${esc(p.id)}/files/story/remake-thumb.jpg" alt="" onerror="this.remove()" style="width:90px;border-radius:8px;float:right;margin-left:8px"><b>Remake of</b> ${esc(m.title)}<br><span class="fine">Thumbnail: frame at ${m.thumbAt ?? '?'} s (${m.thumbManual ? 'your choice' : 'automatic best frame'}).</span></div>`;
+  return '';
+}
 const fitNote = (p) => { const d = p.durationCheck; const n = d ? d.wordsTarget : wordAim(p).target; return `This script ${d ? `measured ${d.seconds} seconds when voiced (${d.words} words), outside the 50-60 second rule` : 'must fit the 50-60 second rule'}. Rewrite it to about ${n} words. ${d && d.wordsDelta > 0 ? 'Expand naturally: add meaningful story progression, character interactions or dialogue; never repeat lines or add filler.' : 'Tighten it: cut repetitive or unnecessary lines and improve pacing; keep every important story event and never cut a sentence halfway.'} Keep the premise, characters, hook, twist and planted details.`; };
 
 function storyHTML(p) {
@@ -232,12 +282,15 @@ function storyHTML(p) {
   ${recoveryHTML(p)}
   ${window.BX_CLOUD && p.ownerId ? (p.ownerId === window.BX_USER?.id ? `<label class="field"><span>Who can see this project</span><select data-f="visibility">${opt([['private', 'Only me (private)'], ['shared', 'Everyone in this workspace (shared)']], p.visibility || 'private')}</select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`) : ''}
   <label class="field"><span>Format</span><select data-f="format">${opt([['In This Town', 'Roblox In This Town'], ['In This World', 'Roblox In This World']], p.format)}</select></label>
-  <label class="field"><span>Story name</span><input data-f="title" value="${esc(p.title)}"></label>
-  <label class="field"><span>Premise / your idea</span><textarea data-f="premise" rows="3">${esc(p.premise)}</textarea></label>
+  ${sourceHTML(p)}
+  <label class="field"><span>Story name ${originTag(p, 'title')}</span><input data-f="title" value="${esc(p.title)}"></label>
+  <label class="field"><span>Premise / your idea ${originTag(p, 'premise')}</span><textarea data-f="premise" rows="3">${esc(p.premise)}</textarea></label>
+  ${briefHTML(p)}
   <div class="field-pair"><label class="field"><span>Tone</span><select data-f="tone">${opt(['Rule world with a twist', 'Funny', 'Mysterious', 'Eerie', 'Warm', 'Dramatic'], p.tone)}</select></label>
   <label class="field"><span>Length (50-60 s)</span><select data-f="targetSeconds" data-num="1">${opt(LENGTHS.map((n) => [n, n + ' seconds']), p.targetSeconds)}</select></label></div>
   ${lengthHTML(p)}
-  <label class="field"><span>Ending</span><input data-f="ending" value="${esc(p.ending)}" placeholder="twist that explains an early detail, then a question for comments"></label>
+  ${genFullButton(true)}
+  <p class="fine">One click: writes the story if there is none (with the provider chosen below), then voice, word timing, shot plan, 3D render, captions, quality check and save. No preview approval needed. Your settings are used as they are.</p>
   ${writerHTML(p)}
   <label class="field"><span>Script: one sentence per line, numbers as words, dialogue in quotes (${lines.length} lines · ${words} words · aim ${wordAim(p).min}-${wordAim(p).max} for ${p.targetSeconds} s; the real length is measured from the voice). Saved automatically.</span>
   <textarea id="vmScript" data-script="1" rows="14">${esc(script)}</textarea></label>
@@ -286,9 +339,35 @@ function audioHTML(p) {
   ${p.stages?.voice?.state === 'done' ? `<audio controls src="${fileUrl(p.id, 'story/voice/voice_t.wav')}" style="width:100%"></audio><p class="fine">${p.stages.voice.seconds}s · ${p.stages.voice.wps} words/s · ${esc(p.stages.voice.engine)} ${esc(p.stages.voice.voice)} · word match ${Math.round((p.stages.words?.match || 0) * 100)} %</p>` : ''}
   <h4>Mix</h4>
   <div class="field-pair"><label class="field"><span>Narration</span><input data-f="audio.voiceGain" type="number" step="0.05" value="${a.voiceGain}"></label><label class="field"><span>Effects</span><input data-f="audio.sfxGain" type="number" step="0.05" value="${a.sfxGain}"></label></div>
-  <div class="field-pair"><label class="field"><span>Music</span><input data-f="audio.musicGain" type="number" step="0.05" value="${a.musicGain}"></label><label class="field"><span>Music fade (s)</span><input data-f="audio.fade" type="number" step="0.1" value="${a.fade}"></label></div>
-  <label class="field"><span>Music bed (a file you own or have a license for)</span><input type="file" id="vmMusic" accept=".wav,.mp3,.m4a,audio/*"></label>
-  <p class="fine">${a.musicFile ? `Using ${esc(a.musicFile)} · <button class="tiny" data-a="nomusic">remove</button>` : 'No music: the repository\'s bundled tracks have no license statement, so they are not used.'} Synthesized pops, dings and thumps land on visible events; music ducks under the voice; master −14 LUFS.</p>`;
+  ${musicHTML(p)}
+  <p class="fine">Synthesized pops, dings and thumps land on visible events; music ducks under the voice (-7 dB, -13 dB while anyone speaks); master −14 LUFS with a −1.5 dB true-peak limit.</p>`;
+}
+// BACKGROUND MUSIC: asked for every new video (default NO). The YouTube link is only a reference; the audio is the
+// file the user uploads. It always ends exactly where the video ends (the video length never changes for the song).
+function musicHTML(p) {
+  if (!p.music) return `<h4>Background music</h4><p class="fine">${p.audio.musicFile ? `This older project uses ${esc(p.audio.musicFile)} (looped to the video length) · <button class="tiny" data-a="nomusic">remove</button>` : 'No music.'}</p>`;
+  const m = p.music, t = V.music || {};
+  const vSec = p.durationCheck?.seconds || (p.versions?.at(-1)?.seconds) || null;
+  const avail = t.duration ? Math.max(0, t.duration - (m.start || 0)) : null;
+  const short = avail != null && vSec && avail < vSec;
+  return `<h4>BACKGROUND MUSIC</h4>
+  <div class="vm-music">
+    <p><b>SONG:</b> ${esc(t.title || 'Reference Track')}${t.artist ? ` · <b>ARTIST:</b> ${esc(t.artist)}` : ''}<br><b>SOURCE:</b> <a href="${esc(t.source)}" target="_blank" rel="noopener noreferrer">${esc(t.source)}</a> <span class="fine">(reference only: BloxStash never downloads audio from YouTube)</span></p>
+    <div class="row wrap"><button class="btn tiny ${m.enabled ? '' : 'ghost'}" data-a="musicyes">YES, USE THIS SONG</button><button class="btn tiny ${!m.enabled ? '' : 'ghost'}" data-a="musicno">NO, DON'T USE MUSIC</button>
+      <span class="badge ${m.enabled ? 'ok' : ''}">${m.decided ? (m.enabled ? 'Selected: YES' : 'Selected: NO') : 'Not chosen yet: NO music unless you pick YES'}</span></div>
+    ${t.hasAudio ? `<audio controls preload="none" src="/api/music/file?t=${encodeURIComponent(t.uploadedAt || '')}" style="width:100%"></audio>
+      <p class="fine">Audio file: ${esc(t.file)} · ${t.duration.toFixed(2)} s · ${esc(t.codec || '')} ${t.sampleRate || ''} Hz · uploaded ${new Date(t.uploadedAt).toLocaleString()} · <button class="tiny" data-a="musicdel">remove file</button></p>`
+      : `<p class="callout warn">Audio file required. Upload an authorized version of the selected song.</p>`}
+    <label class="field"><span>${t.hasAudio ? 'Replace the audio file' : 'Upload the song'} (MP3, WAV, M4A, OGG or FLAC that you own or have a license for)</span><input type="file" id="vmSong" accept=".mp3,.wav,.m4a,.ogg,.flac,audio/*"></label>
+    <div class="field-pair"><label class="field"><span>Song title</span><input id="vmSongTitle" value="${esc(t.title || '')}"></label><label class="field"><span>Artist (if known)</span><input id="vmSongArtist" value="${esc(t.artist || '')}"></label></div>
+    <label class="field"><span>License / permission note</span><input id="vmSongLicense" value="${esc(t.license || '')}" placeholder="e.g. purchased license, my own recording"></label>
+    <button class="btn tiny ghost" data-a="musicmeta">Save song details</button>
+    ${m.enabled ? `<div class="field-pair"><label class="field"><span>Start the song at (s)</span><input data-f="music.start" type="number" step="0.5" min="0" value="${m.start}"></label><label class="field"><span>Music volume (0-1.5)</span><input data-f="music.volume" type="number" step="0.05" min="0" max="1.5" value="${m.volume}"></label></div>
+    <div class="field-pair"><label class="field"><span>Fade-in (s)</span><input data-f="music.fadeIn" type="number" step="0.1" min="0" value="${m.fadeIn}"></label><label class="field"><span>Fade-out (s, ends exactly at the last frame)</span><input data-f="music.fadeOut" type="number" step="0.05" min="0.05" value="${m.fadeOut}"></label></div>
+    <label class="field"><span>If the song is shorter than the video</span><select data-f="music.short">${opt([['ask', 'Ask me (render stops with the choice)'], ['loop', 'Loop the song seamlessly'], ['silence', 'Leave the rest without music']], m.short)}</select></label>
+    ${short ? `<p class="callout warn">From ${m.start} s the song has ${avail.toFixed(2)} s, the video is about ${vSec} s. Choose loop or no music for the rest, or an earlier start.</p>` : ''}` : ''}
+    <p class="fine">The music always stops exactly when the video ends: anything after the last frame is cut, and the video is never lengthened to fit the song. The Download Center also offers the same video without music.</p>
+  </div>`;
 }
 function captionsHTML(p) {
   const c = p.captions;
@@ -327,7 +406,9 @@ function writerHTML(p) {
   const textReady = (r?.providers || []).filter((x) => x.saved);
   const canWrite = !!(r?.cli?.ready || textReady.length);
   const dis = (cond) => (canWrite && cond && !running ? '' : 'disabled');
-  const routeSel = `<select id="vmVia" title="Who writes the story">${opt([['auto', 'Automatic route'], ['claude-code', `Claude Code skills${r?.cli?.ready ? '' : ' (not available)'}`], ...((r?.providers || []).map((x) => [x.id, `${x.name}${x.saved ? (x.status === 'connected' ? '' : ' (not tested)') : ' (no key)'}`]))], V.via || 'auto')}</select>`;
+  // only providers this user can actually use are listed; Claude Code appears only when it is ready (developer option)
+  const usable = (r?.providers || []).filter((x) => x.saved);
+  const routeSel = `<select id="vmVia" title="AI provider for this story">${opt([['auto', `AI provider: ${usable.find((x) => x.isDefault)?.name || usable[0]?.name || 'none connected'} (default)`], ...usable.map((x) => [x.id, `${x.name}${x.status === 'connected' ? '' : ' (not tested)'}`]), ...(r?.cli?.ready ? [['claude-code', 'Claude Code (developer option)']] : [])], V.via || 'auto')}</select>`;
   let state = '';
   if (running) state = `<p class="callout">Writing (${esc(w.route === 'claude-code' ? 'Claude Code, loading the skills' : (w.route || ''))}) since ${new Date(w.startedAt).toLocaleTimeString()}… Your premise, script and settings stay as they are until a valid new version arrives. <button class="btn tiny danger" data-a="cancelwrite">Cancel generation</button></p>`;
   else if (w?.state === 'failed' || w?.state === 'interrupted') {
@@ -338,14 +419,24 @@ function writerHTML(p) {
       <p class="fine">Your prompt, settings, characters, world and current script are unchanged and saved.</p>
       <div class="row wrap"><button class="btn tiny" data-a="retrywrite">Retry</button><button class="btn tiny ghost" data-a="openai">Open AI settings</button><button class="btn tiny ghost" data-a="testai">Test Connect AI</button></div></div>`;
   } else if (w?.state === 'cancelled') state = `<p class="callout">Generation cancelled. Nothing was changed. <button class="btn tiny" data-a="retrywrite">Retry</button></p>`;
+  else if (w?.state === 'done' && w.scenes) state = `<p class="callout ok">Scene plan made (${w.scenes} scenes, ${esc(p.scenePlanAI?.provider || w.route || '')}). The script was not changed.</p>`;
   else if (w?.state === 'done') state = `<p class="callout ok">New version written (${esc(p.storyMeta?.provider || w.route || '')}${w.words ? `, ${w.words} words` : ''}). ${w.skillsLoaded?.length ? `Skills: ${esc(w.skillsLoaded.join(', '))}. ` : ''}${w.filesRead?.length ? `Skill files: ${esc(w.filesRead.map((f) => f.split('/').slice(-2).join('/')).join(', '))}.` : ''} Review it, then approve. The previous script is kept under Versions.</p>`;
   return `<div class="vm-writer"><div class="row wrap"><b class="fine">Story writer</b>${routeSel}
     <button class="btn tiny" data-a="skillwrite" data-v="generate" ${dis(true)}>${running ? 'Writing…' : 'Write story'}</button>
     <button class="btn tiny ghost" data-a="skillwrite" data-v="rewrite" ${dis(p.script)}>Rewrite</button>
     <button class="btn tiny ghost" data-a="skillwrite" data-v="hook" ${dis(p.script)}>Improve hook</button>
-    <button class="btn tiny ${p.durationCheck?.state === 'fail' ? '' : 'ghost'}" data-a="skillwrite" data-v="fit" ${dis(p.script && p.durationCheck)}>Fit length</button></div>
-    ${canWrite ? '' : `<p class="callout bad"><b>Setup required.</b> ${esc(r?.cli?.problem || 'Claude Code is not available.')} Or add an OpenAI, Groq or Gemini key in Connect AI and test it. You can also write the script yourself below.</p>`}
-    ${state}</div>`;
+    <button class="btn tiny ${p.durationCheck?.state === 'fail' ? '' : 'ghost'}" data-a="skillwrite" data-v="fit" ${dis(p.script && p.durationCheck)} title="${p.durationCheck ? 'Rewrite to the measured 50-60 s length' : 'Voice the script first (Generate voice): Fit Length uses the measured voice length'}">Fit length</button>
+    <button class="btn tiny ghost" data-a="skillwrite" data-v="dialogue" ${dis(p.script)}>Generate dialogue</button>
+    <button class="btn tiny ghost" data-a="skillwrite" data-v="scenes" ${dis(p.script)}>Generate scene plan</button></div>
+    ${canWrite ? '' : `<p class="callout bad"><b>Connect an AI provider.</b> Add an OpenAI, Groq, Google Gemini or Anthropic API key in Connect AI and press Test Connection (Claude Code is not needed). You can also write the script yourself below.</p>`}
+    ${state}${scenePlanHTML(p)}</div>`;
+}
+function scenePlanHTML(p) {
+  const sp = p.scenePlanAI;
+  if (!sp?.scenes?.length) return '';
+  return `<details class="vm-sceneplan"><summary>AI scene plan: ${sp.scenes.length} scenes (${esc(sp.provider)}, ${new Date(sp.at).toLocaleString()})${sp.forScript !== p.script ? ' · made for an earlier script' : ''}</summary>
+    <table class="rx-table"><tr><th>#</th><th>Lines</th><th>Place</th><th>Characters</th><th>Action</th><th>Emotion</th><th>Camera</th></tr>${sp.scenes.map((x) => `<tr><td>${x.n}</td><td class="fine">${esc(x.lines.join(' / '))}</td><td>${esc(x.place)}</td><td>${esc(x.characters.join(', '))}</td><td>${esc(x.action)}</td><td>${esc(x.emotion)}</td><td>${esc(x.camera)}</td></tr>`).join('')}</table>
+    <p class="fine">A plan for reading and directing; the roblox-reels planner still builds the actual shots from the approved script.</p></details>`;
 }
 function recoveryHTML(p) {
   const w = p.storyWriter;
@@ -537,6 +628,17 @@ async function onClick(e) {
       if (!e.target.closest('[data-a="selshot"]')) return;
     }
     if (a === 'tab') { V.tab = b.dataset.v; localStorage.setItem('vm.lastTab', V.tab); return render(); }
+    if (a === 'genfull' || a === 'fullretry') {
+      if (b.disabled) return;
+      b.disabled = true;
+      await flushSave(); // the run uses exactly what Video Maker shows now
+      V.full = await api(`/api/video-projects/${p.id}/full`, { method: 'POST', body: { via: V.via || 'auto', retry: a === 'fullretry' } });
+      ui.toast(a === 'fullretry' ? 'Retrying from the failed step' : 'Generate Full Video started');
+      return refresh(false);
+    }
+    if (a === 'fullctl') { V.full = await api(`/api/video-projects/${p.id}/full/${b.dataset.v}`, { method: 'POST' }); ui.toast(`${b.dataset.v} requested`); return refresh(false); }
+    if (a === 'fulllogs') { const l = await api(`/api/video-projects/${p.id}/full/logs`); ui.openModal(`<div class="modal-head"><h2>Generate Full Video log</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div><pre class="vm-log">${esc(l.log || '(empty)')}</pre>`, 'wide'); return; }
+    if (a === 'fullopen') return ui.go('#/download');
     if (a === 'play') return V.preview?.play();
     if (a === 'pause') return V.preview?.pause();
     if (a === 'stop') return V.preview?.stop();
@@ -596,6 +698,11 @@ async function onClick(e) {
       await api(`/api/video-projects/${p.id}/approve`, { method: 'POST', body: { what: 'stills' } });
       ui.toast('Visual direction approved: you can render the final video');
     } else if (a === 'final') {
+      if (p.music && !p.music.decided) { // asked for every new video
+        const yes = confirm(`Background music for this video?\n\nOK = YES, use "${V.music?.title || 'Reference Track'}" (cut exactly at the end of the video)\nCancel = NO music`);
+        if (yes && !V.music?.hasAudio) { await api(`/api/video-projects/${p.id}`, { method: 'PUT', body: { music: { enabled: true } } }); V.tab = 'audio'; ui.toast('Audio file required. Upload an authorized version of the song in Audio, then start the render again.'); return refresh(false); }
+        await api(`/api/video-projects/${p.id}`, { method: 'PUT', body: { music: { enabled: yes } } });
+      }
       await api('/api/video-jobs', { method: 'POST', body: { projectId: p.id, what: 'final' } });
       ui.toast('Rendering the final video…');
     } else if (a === 'job') {
@@ -643,6 +750,14 @@ async function onClick(e) {
       const r = await api('/api/engine/style', { method: 'PUT', body: a === 'resetstyle' ? { reset: true, projectId: p?.id } : { style: st, projectId: p?.id } });
       V.style.saved = r.saved;
       ui.toast(`Style saved for all new projects${r.project ? ' and applied to this one: regenerate the preview to see it' : ''}`);
+    } else if (a === 'musicyes' || a === 'musicno') {
+      if (a === 'musicyes' && !V.music?.hasAudio) ui.toast('Audio file required. Upload an authorized version of the selected song.');
+      await api(`/api/video-projects/${p.id}`, { method: 'PUT', body: { music: { enabled: a === 'musicyes' } } });
+    } else if (a === 'musicmeta') {
+      V.music = await api('/api/music', { method: 'PUT', body: { title: V.root.querySelector('#vmSongTitle').value, artist: V.root.querySelector('#vmSongArtist').value, license: V.root.querySelector('#vmSongLicense').value } }); ui.toast('Song details saved');
+    } else if (a === 'musicdel') {
+      if (!confirm('Remove the uploaded song file? Videos already rendered keep their sound.')) return;
+      V.music = await api('/api/music/file', { method: 'DELETE' });
     } else if (a === 'nomusic') {
       await api(`/api/video-projects/${p.id}`, { method: 'PUT', body: { audio: { ...p.audio, removeMusic: true } } });
     } else if (a === 'library' || a === 'schedule') {
@@ -666,6 +781,10 @@ let saveTimer = 0;
 async function onChange(e) {
   if (!V?.p) return;
   const el = e.target;
+  if (el.id === 'vmSong' && el.files?.[0]) {
+    try { V.music = await api('/api/music/file', { method: 'POST', raw: el.files[0] }); V.ui.toast(`Song uploaded: ${V.music.duration.toFixed(2)} s`); render(); } catch (err) { V.ui.toast(err.message); }
+    return;
+  }
   if (el.id === 'vmMusic' && el.files?.[0]) {
     try { await api(`/api/video-projects/${V.p.id}/music`, { method: 'POST', raw: el.files[0] }); V.ui.toast('Music added'); await refresh(false); } catch (err) { V.ui.toast(err.message); }
     return;
@@ -678,15 +797,17 @@ async function onChange(e) {
   }
   if (el.id === 'vmVia') { V.via = el.value; localStorage.setItem('vm.via', el.value); return; }
   const f = el.dataset.f;
-  if (!f || isText(el)) return; // text fields autosave from onInput
+  const briefField = f?.startsWith('brief.');
+  if (!f || (isText(el) && !briefField)) return; // text fields autosave from onInput; brief fields save on change (blur)
   const [k, sub] = f.split('.');
   const value = el.type === 'number' || el.dataset.num ? Number(el.value) : el.value;
   // merge into one pending save: two quick changes must both be saved (the old shared timer dropped the first)
-  pendingSel = sub ? { ...pendingSel, [k]: { ...V.p[k], ...(pendingSel[k] || {}), [sub]: value } } : { ...pendingSel, [k]: value };
+  if (briefField) pendingSel = { ...pendingSel, brief: { ...(pendingSel.brief || {}), [sub]: value } }; // only the edited field: it becomes "edited"
+  else pendingSel = sub ? { ...pendingSel, [k]: { ...V.p[k], ...(pendingSel[k] || {}), [sub]: value } } : { ...pendingSel, [k]: value };
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     const body = pendingSel; pendingSel = {};
-    try { V.p = { ...V.p, ...(await api(`/api/video-projects/${V.p.id}`, { method: 'PUT', body })) }; V.save = { state: 'saved', at: Date.now() }; paintSave(); if (Object.keys(body).some((x) => ['voice', 'output', 'captions'].includes(x))) render(); } catch (err) { pendingSel = { ...body, ...pendingSel }; V.save = { state: 'failed', error: err.message }; paintSave(); V.ui.toast(err.message); }
+    try { V.p = { ...V.p, ...(await api(`/api/video-projects/${V.p.id}`, { method: 'PUT', body })) }; V.save = { state: 'saved', at: Date.now() }; paintSave(); if (Object.keys(body).some((x) => ['voice', 'output', 'captions', 'music', 'brief'].includes(x))) render(); } catch (err) { pendingSel = { ...body, ...pendingSel }; V.save = { state: 'failed', error: err.message }; paintSave(); V.ui.toast(err.message); }
   }, 250);
 }
 let pendingSel = {};

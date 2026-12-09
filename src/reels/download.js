@@ -1,5 +1,6 @@
 // Download Center: finished Roblox Reels videos, registered automatically by the worker after QA (verified MP4,
 // format, resolution, duration, full decode). Downloads go through the browser's own download mechanism.
+import { openThumbnailMaker } from './thumb.js';
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function api(path, method = 'GET', body) {
   const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-BloxStash': '1' }, body: body ? JSON.stringify(body) : undefined });
@@ -9,8 +10,10 @@ async function api(path, method = 'GET', body) {
 }
 const mb = (b) => (b ? `${(b / 1048576).toFixed(1)} MB` : '—');
 const dur = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '—');
-const FILE_LABEL = { captioned: 'Final MP4 (captioned)', clean: 'Clean MP4 (no captions)', narration: 'Narration audio (WAV)', mix: 'Background audio mix (WAV)', captionsJson: 'Captions JSON (timed)', words: 'Word timings JSON', srt: 'SRT subtitles', captionsGreen: 'Green-screen captions (MP4)', captionsAlpha: 'Alpha captions (ProRes 4444)', thumbnail: 'Thumbnail (PNG)', qa: 'Quality report (JSON)', qaText: 'Quality report (text)', project: 'Project metadata (JSON)', script: 'Script (TXT)' };
-const ZIP_DEFAULT = ['captioned', 'clean', 'narration', 'mix', 'captionsJson', 'words', 'srt', 'thumbnail', 'qa', 'project'];
+const FILE_LABEL = { captioned: 'Final MP4 (captioned)', clean: 'Clean MP4 (no captions)', narration: 'Narration audio (WAV)', mix: 'Final mixed audio (WAV)', noMusic: 'Final MP4 without background music', musicMeta: 'Music metadata (JSON)', captionsJson: 'Captions JSON (timed)', words: 'Word timings JSON', srt: 'SRT subtitles', captionsGreen: 'Green-screen captions (MP4)', captionsAlpha: 'Alpha captions (ProRes 4444)', thumbnail: 'Thumbnail (PNG, selected)', thumbnailJpg: 'Best thumbnail (JPG)', thumbnailClean: 'Clean thumbnail without text (PNG 1080x1920)', thumbnailText: 'Thumbnail with text (PNG 1080x1920)', thumbnailSquare: 'Thumbnail 1080x1080', thumbnailLandscape: 'Thumbnail 1280x720', thumbnailMeta: 'Thumbnail metadata (JSON)', qa: 'Quality report (JSON)', qaText: 'Quality report (text)', project: 'Project metadata (JSON)', script: 'Script (TXT)' };
+const ZIP_DEFAULT = ['captioned', 'clean', 'noMusic', 'musicMeta', 'narration', 'mix', 'captionsJson', 'words', 'srt', 'thumbnail', 'thumbnailJpg', 'thumbnailClean', 'thumbnailText', 'thumbnailSquare', 'thumbnailLandscape', 'thumbnailMeta', 'qa', 'project'];
+const label = (k) => FILE_LABEL[k] || (/^cand\d+$/.test(k) ? `Thumbnail candidate (frame ${k.slice(4)})` : k);
+const zipKeys = (x) => [...ZIP_DEFAULT, ...Object.keys(x.files || {}).filter((k) => /^cand\d+$/.test(k))];
 
 let D = null;
 export function unmountDownload() { if (D) clearInterval(D.timer); D = null; }
@@ -30,7 +33,7 @@ async function load() {
   try {
     const r = await api('/api/downloads');
     if (!D) return;
-    D.items = r.items; D.settings = r.settings; D.presets = r.presets;
+    D.items = r.items; D.settings = r.settings; D.presets = r.presets; D.loadedAt = Date.now();
   } catch (e) {
     if (!D) return;
     D.root.innerHTML = `<div class="card error-card"><h2>Video worker not reachable</h2><p>${esc(e.message)}</p><pre>npm run worker</pre></div>`;
@@ -54,7 +57,7 @@ function visible() {
 function card(x) {
   const done = x.status === 'completed' && !x.missing;
   const sel = D.sel.has(x.id);
-  const thumb = x.files?.thumbnail ? `/api/downloads/${x.id}/file/thumbnail?inline=1` : '';
+  const thumb = x.files?.thumbnail ? `/api/downloads/${x.id}/file/thumbnail?inline=1&t=${D.loadedAt || ''}` : '';
   return `<article class="dl-card ${D.view} ${sel ? 'sel' : ''}">
     <label class="dl-check"><input type="checkbox" data-a="sel" data-id="${x.id}" ${sel ? 'checked' : ''} ${done ? '' : 'disabled'}></label>
     <div class="dl-thumb" ${done ? `data-a="preview" data-id="${x.id}"` : ''}>${thumb ? `<img src="${thumb}" alt="" loading="lazy">` : `<span>${x.status === 'rendering' ? '⏳' : '✕'}</span>`}${done ? '<b class="dl-play">▶</b>' : ''}</div>
@@ -68,7 +71,8 @@ function card(x) {
         <button class="btn tiny ghost" data-a="preview" data-id="${x.id}">Preview</button>
         ${x.files.srt ? `<a class="btn tiny ghost" href="/api/downloads/${x.id}/file/srt" download>Captions</a>` : ''}
         ${x.files.narration ? `<a class="btn tiny ghost" href="/api/downloads/${x.id}/file/narration" download>Audio</a>` : ''}
-        ${x.files.thumbnail ? `<a class="btn tiny ghost" href="/api/downloads/${x.id}/file/thumbnail" download>Thumbnail</a>` : ''}
+        ${x.files.thumbnail ? `<a class="btn tiny ghost" href="/api/downloads/${x.id}/file/thumbnail" download>Download Thumbnail</a>` : '<span class="badge warn">no thumbnail yet</span>'}
+        <button class="btn tiny ghost" data-a="thumb" data-id="${x.id}">Thumbnail Maker</button>
         <button class="btn tiny ghost" data-a="zip" data-id="${x.id}">Download all (ZIP)</button>
         <button class="btn tiny ghost" data-a="files" data-id="${x.id}">Files & metadata</button>
         <button class="btn tiny ghost" data-a="open" data-id="${x.projectId}">Open project</button>
@@ -113,7 +117,7 @@ function openZipDialog(x) {
   const keys = Object.keys(x.files);
   D.ui.openModal(`<div class="modal-head"><h2>Download everything as ZIP</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div>
     <p class="fine">${esc(x.title)} · files are packed in folders (video/, audio/, captions/, thumbnail/, reports/, project/).</p>
-    <div class="dl-zip">${keys.map((k) => `<label class="chk"><input type="checkbox" data-zip="${k}" ${ZIP_DEFAULT.includes(k) ? 'checked' : ''}> ${esc(FILE_LABEL[k] || k)} <span class="fine">${esc(x.files[k].zipName)} · ${mb(x.files[k].size)}</span></label>`).join('')}</div>
+    <div class="dl-zip">${keys.map((k) => `<label class="chk"><input type="checkbox" data-zip="${k}" ${zipKeys(x).includes(k) ? 'checked' : ''}> ${esc(label(k))} <span class="fine">${esc(x.files[k].zipName)} · ${mb(x.files[k].size)}</span></label>`).join('')}</div>
     <div class="row"><button class="btn" id="dlZipGo">Download ZIP</button><button class="btn ghost" onclick="BV.closeModal()">Cancel</button></div>`);
   document.getElementById('dlZipGo').onclick = () => {
     const sel = [...document.querySelectorAll('[data-zip]:checked')].map((c) => c.dataset.zip);
@@ -145,10 +149,11 @@ async function onClick(e) {
     }
     if (a === 'files') {
       return D.ui.openModal(`<div class="modal-head"><h2>Files · ${esc(x.title)}</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div>
-        <table class="rx-table">${Object.entries(x.files).map(([k, f]) => `<tr><td>${esc(FILE_LABEL[k] || k)}</td><td class="fine">${esc(f.rel)}</td><td>${mb(f.size)}</td><td><a class="btn tiny ghost" href="/api/downloads/${x.id}/file/${k}" download>⬇</a></td></tr>`).join('')}</table>
+        <table class="rx-table">${Object.entries(x.files).map(([k, f]) => `<tr><td>${esc(label(k))}</td><td class="fine">${esc(f.rel)}</td><td>${mb(f.size)}</td><td><a class="btn tiny ghost" href="/api/downloads/${x.id}/file/${k}" download>⬇</a></td></tr>`).join('')}</table>
         <h4>Verification</h4><p class="fine">${esc(JSON.stringify(x.verified))}</p><p class="fine">Audio: ${esc(x.audio)} · registered ${new Date(x.registeredAt).toLocaleString()}</p>`, 'wide');
     }
     if (a === 'zip') return openZipDialog(x);
+    if (a === 'thumb') return openThumbnailMaker(x, D.ui, () => load());
     if (a === 'open') { localStorage.setItem('vm.project', id); return D.ui.go('#/reels'); }
     if (a === 'del' || a === 'bulkdel') {
       const ids = a === 'del' ? [id] : [...D.sel];
@@ -158,7 +163,7 @@ async function onClick(e) {
     }
     if (a === 'bulkdl' || a === 'bulkzip') {
       const ids = [...D.sel];
-      for (const [k, i] of ids.entries()) setTimeout(() => triggerDownload(a === 'bulkdl' ? `/api/downloads/${i}/file/captioned` : `/api/downloads/${i}/zip?files=${ZIP_DEFAULT.join(',')}`), k * 800);
+      for (const [k, i] of ids.entries()) setTimeout(() => triggerDownload(a === 'bulkdl' ? `/api/downloads/${i}/file/captioned` : `/api/downloads/${i}/zip?files=${zipKeys(D.items.find((y) => y.id === i)).join(',')}`), k * 800);
       return D.ui.toast(`Starting ${ids.length} download(s); your browser may ask to allow multiple downloads`);
     }
     if (a === 'savedir') {

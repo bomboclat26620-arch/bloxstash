@@ -116,7 +116,7 @@ export function createProject(b) {
   const p = {
     id, createdAt: now(), format: b.format === 'world' ? 'In This World' : 'In This Town',
     title: str(b.title, 120) || 'Untitled story', premise: str(b.premise, 4000), tone: str(b.tone, 40) || 'Rule world with a twist',
-    ending: str(b.ending, 80), language: str(b.language, 40) || 'English', targetSeconds: clampTarget(b.targetSeconds),
+    language: str(b.language, 40) || 'English', targetSeconds: clampTarget(b.targetSeconds),
     castIds: (Array.isArray(b.castIds) && b.castIds.length ? b.castIds : ['milo', 'nova']).filter((x) => lib.characters.some((c) => c.id === x)).slice(0, 6),
     worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0].id,
     script: str(b.script, 8000), scriptVersions: [],
@@ -124,6 +124,7 @@ export function createProject(b) {
     output: { preset: b.preset === '1440x2560' ? '1440x2560' : '1080x1920', fps: 30 },
     captions: { maxWords: 3, keys: '', case: 'upper', y: 0.715, size: 0.032, maxWidth: 0.64 },
     audio: { voiceGain: 1.0, musicGain: 0.55, sfxGain: 0.5, musicFile: '', fade: 1.3 },
+    music: { enabled: false, decided: false, start: 0, volume: 0.55, fadeIn: 0, fadeOut: 0.3, short: 'ask' }, // NO music unless chosen for this video
     stages: {}, versions: [], status: 'draft', source: b.source || 'video-maker',
   };
   if (p.script) fs.writeFileSync(path.join(dir, 'story', 'script.txt'), p.script.trim() + '\n');
@@ -133,7 +134,7 @@ export function createProject(b) {
 export function duplicateProject(id) {
   const src = getProject(id);
   const copy = createProject({ title: src.title + ' copy', premise: src.premise, castIds: src.castIds, worldId: src.worldId, script: src.script, voice: src.voice, preset: src.output.preset, format: src.format === 'In This World' ? 'world' : 'town' });
-  Object.assign(copy, { tone: src.tone, ending: src.ending, captions: src.captions, audio: { ...src.audio } });
+  Object.assign(copy, { tone: src.tone, captions: src.captions, audio: { ...src.audio } });
   return saveProject(copy);
 }
 

@@ -66,7 +66,7 @@ export function publicProviders(ns = null) {
   const out = {};
   for (const [key, p] of Object.entries(s.providers)) {
     const [owner, id] = key.includes(':') ? key.split(':') : [null, key];
-    if (owner === ns) out[id] = { saved: !!p.secret, last4: p.last4 || null, savedAt: p.savedAt || null, model: p.model || null, base: p.base || null, status: p.status || null, shared: !!p.shared };
+    if (owner === ns) out[id] = { saved: !!p.secret, last4: p.last4 || null, savedAt: p.savedAt || null, model: p.model || null, base: p.base || null, status: p.status || null, shared: !!p.shared, usage: p.usage || null, dailyLimit: p.dailyLimit ?? null, isDefault: !!p.isDefault };
   }
   if (ns) for (const [key, p] of Object.entries(s.providers)) {
     const [owner, id] = key.split(':');

@@ -13,7 +13,7 @@ const Inner: React.FC<{ plan: Plan }> = ({ plan }) => {
   const f = useCurrentFrame();
   const { camera, scene, gl } = useThree();
   const dir = useMemo(() => {
-    gl.toneMapping = THREE.NeutralToneMapping; gl.toneMappingExposure = 1.02;
+    gl.toneMapping = THREE.NeutralToneMapping; gl.toneMappingExposure = 1.06; // polished look (RENDER): a plan cannot switch to the old toon exposure
     gl.shadowMap.type = THREE.PCFShadowMap; // PCF honours shadow.radius: soft edges, shapes kept
     scene.fog = new THREE.Fog(plan.world.sky[1], 90, 340);
     return new Director(new World(plan), plan);

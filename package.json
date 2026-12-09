@@ -10,12 +10,16 @@
     "worker": "node local-worker/server.js",
     "hub": "node server/hub.mjs",
     "agent": "node local-worker/agent.js",
-    "render-pc": "node local-worker/render-pc.js"
+    "render-pc": "node local-worker/render-pc.js",
+    "dev:all": "vite --host 127.0.0.1 --port 5177",
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File start-bloxstash.ps1",
+    "test": "node --test tests/"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "mp4-muxer": "^5.2.2",
-    "three": "^0.170.0",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "three": "^0.170.0"
   },
   "devDependencies": {
     "vite": "^5.4.10"

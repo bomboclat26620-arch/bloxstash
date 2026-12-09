@@ -39,6 +39,8 @@ export function versionFiles(projectId, v) {
   const cand = {
     captioned: [`${vd}/captioned.mp4`, 'video/final-captioned.mp4'],
     clean: [`${vd}/clean.mp4`, 'video/clean-video.mp4'],
+    noMusic: [`${vd}/nomusic.mp4`, 'video/final-without-music.mp4'],
+    musicMeta: [`${vd}/music.json`, 'audio/music-metadata.json'],
     narration: ['story/voice/voice_t.wav', 'audio/narration.wav'],
     mix: ['audio/mix.wav', 'audio/audio-mix.wav'],
     captionsJson: [`${vd}/captions.json`, 'captions/captions.json'],
@@ -47,11 +49,19 @@ export function versionFiles(projectId, v) {
     captionsGreen: [`${vd}/captions_green.mp4`, 'captions/captions-greenscreen.mp4'],
     captionsAlpha: [`${vd}/captions_alpha.mov`, 'captions/captions-alpha-prores4444.mov'],
     thumbnail: [`${vd}/thumbnail.png`, 'thumbnail/thumbnail.png'],
+    thumbnailJpg: [`${vd}/thumbs/best.jpg`, 'thumbnail/thumbnail-best.jpg'],
+    thumbnailClean: [`${vd}/thumbs/vertical.png`, 'thumbnail/thumbnail-clean-1080x1920.png'],
+    thumbnailText: [`${vd}/thumbs/vertical-text.png`, 'thumbnail/thumbnail-text-1080x1920.png'],
+    thumbnailSquare: [`${vd}/thumbs/square.png`, 'thumbnail/thumbnail-1080x1080.png'],
+    thumbnailLandscape: [`${vd}/thumbs/landscape.png`, 'thumbnail/thumbnail-1280x720.png'],
+    thumbnailMeta: [`${vd}/thumbs/thumbnail.json`, 'thumbnail/thumbnail-metadata.json'],
     qa: [`${vd}/qa.json`, 'reports/quality-report.json'],
     qaText: [`${vd}/qa-report.md`, 'reports/quality-report.md'],
     project: ['project.json', 'project/project.json'],
     script: ['story/script.txt', 'project/script.txt'],
   };
+  // the other candidate frames of the best-moment analysis
+  try { for (const f of fs.readdirSync(path.join(d, vd, 'thumbs')).filter((x) => /^cand-f\d+\.jpg$/.test(x))) cand[`cand${f.match(/\d+/)[0]}`] = [`${vd}/thumbs/${f}`, `thumbnail/candidates/frame-${f.match(/\d+/)[0]}.jpg`]; } catch { /* no thumbs yet */ }
   const out = {};
   for (const [k, [rel, zipName]] of Object.entries(cand)) {
     const f = path.join(d, rel);
@@ -99,8 +109,7 @@ export function registerVersion(projectId, v) {
   const dec = spawnSync('ffmpeg', ['-v', 'error', '-i', mp4, '-f', 'null', '-'], { encoding: 'utf8', timeout: 600000 });
   if (dec.status !== 0 || (dec.stderr || '').trim()) fail(`decode check failed: ${(dec.stderr || '').trim().slice(0, 200)}`);
   // thumbnail (PNG) from the hook, and an SRT next to captions.json
-  const thumb = path.join(vd, 'thumbnail.png');
-  if (!fs.existsSync(thumb)) spawnSync('ffmpeg', ['-v', 'error', '-y', '-ss', '1.0', '-i', path.join(vd, 'clean.mp4'), '-frames:v', '1', thumb], { timeout: 60000 });
+  // the thumbnail is made by the best-moment analysis (thumbnail.js) right after registration, never from a fixed second
   const caps = readJSON(path.join(vd, 'captions.json'), null);
   if (caps) fs.writeFileSync(path.join(vd, 'captions.srt'), srtFromCaptions(caps));
   const [n, dn] = String(vs.r_frame_rate).split('/').map(Number);

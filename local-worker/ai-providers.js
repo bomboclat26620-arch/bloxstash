@@ -8,13 +8,22 @@ const baseOf = (id, ns) => publicProviders(ns).providers[id]?.base || TEXT_PROVI
 // providers sometimes echo part of the key in their error text: never pass that on
 const scrub = (t) => String(t).replace(/\b(sk|gsk|AIza|xi|r8|key)[-_A-Za-z0-9*.]{6,}/g, '[key hidden]');
 import { now } from './projects.js';
+import * as anth from './anthropic-provider.js';
 
 export const TEXT_PROVIDERS = {
   openai: { name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  groq: { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+  groq: { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
   gemini: { name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
+  anthropic: { name: 'Anthropic API', base: 'https://api.anthropic.com', model: anth.ANTHROPIC.model },
 };
-export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'elevenlabs'];
+export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube'];
+export const DEFAULT_DAILY_LIMIT = 100; // requests per provider per day (changeable in Connect AI); protects paid keys
+
+// SDK errors -> ProviderError with the same kinds and wording as the fetch-based providers
+function anthErr(e) {
+  const c = anth.classify(e);
+  return new ProviderError(c.kind, `${c.status ? `HTTP ${c.status}: ` : ''}${causeOf(c.kind)} ${scrub(e.message || '').slice(0, 200)}`.trim(), { status: c.status });
+}
 
 export class ProviderError extends Error {
   constructor(kind, message, extra = {}) { super(message); Object.assign(this, { kind, ...extra }); }
@@ -51,7 +60,8 @@ async function call(url, opts = {}, { timeoutMs = 20000, signal } = {}) {
   const text = await res.text();
   let json = null; try { json = JSON.parse(text); } catch { /* checked below */ }
   if (!res.ok) {
-    const kind = res.status === 401 ? 'auth' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
+    const keyBad = res.status === 400 && /API[_ ]KEY[_ ]INVALID|API key not valid/i.test(text); // Gemini reports a bad key as 400
+    const kind = res.status === 401 || keyBad ? 'auth' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 || res.status === 413 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
     // provider message without echoing any key (keys are only ever sent in headers)
     const msg = scrub(String(json?.error?.message || json?.detail?.message || json?.message || text)).slice(0, 200);
     throw new ProviderError(kind, `HTTP ${res.status}: ${causeOf(kind)} ${msg}`, { status: res.status });
@@ -67,13 +77,19 @@ export async function testProvider(id, model, ns = null, directKey = null) {
   let result;
   try {
     const key = keyOr(id, ns, directKey);
-    if (id === 'elevenlabs') {
+    if (id === 'youtube') {
+      result = { state: 'connected', detail: await (await import('./radar.js')).testYouTubeKey(key) };
+    } else if (id === 'elevenlabs') {
       const u = await call('https://api.elevenlabs.io/v1/user', { headers: { 'xi-api-key': key } });
       result = { state: 'connected', detail: `ElevenLabs account reached (${u.subscription?.tier || 'plan unknown'})` };
     } else if (id === 'gemini') {
       const P = TEXT_PROVIDERS.gemini, m = model || P.model;
       const r = await call(`${P.base}/models/${encodeURIComponent(m)}`, { headers: { 'x-goog-api-key': key } });
       result = { state: 'connected', detail: `Model ${r.name || m} available` };
+    } else if (id === 'anthropic') {
+      const m = model || anth.ANTHROPIC.model;
+      let r; try { r = await anth.checkModel(key, m); } catch (e) { throw anthErr(e); }
+      result = { state: 'connected', detail: `Key valid; model ${r.name || r.id} available` };
     } else if (TEXT_PROVIDERS[id]) {
       const P = TEXT_PROVIDERS[id], m = model || P.model;
       const r = await call(`${baseOf(id, ns)}/models`, { headers: { Authorization: `Bearer ${key}` } });
@@ -88,20 +104,64 @@ export async function testProvider(id, model, ns = null, directKey = null) {
   return result;
 }
 
-/** one chat completion; returns text */
-export async function chat(id, { system, user, model, signal, timeoutMs = 120000, ns = null, key: directKey = null, base = null }) {
-  const key = keyOr(id, ns, directKey);
+/** models the key can use, from the provider's own model list */
+export async function listModels(id, ns = null) {
+  const key = keyOr(id, ns);
+  if (id === 'anthropic') { try { return (await anth.listModels(key)).map((m) => ({ ...m, chat: true })); } catch (e) { throw anthErr(e); } }
   if (id === 'gemini') {
+    const r = await call(`${TEXT_PROVIDERS.gemini.base}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
+    return (r.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => ({ id: m.name.replace(/^models\//, ''), name: m.displayName, context: m.inputTokenLimit ?? null, maxOutput: m.outputTokenLimit ?? null, chat: true }));
+  }
+  if (!TEXT_PROVIDERS[id]) throw new ProviderError('not_found', 'Not a text provider');
+  const r = await call(`${baseOf(id, ns)}/models`, { headers: { Authorization: `Bearer ${key}` } });
+  return (r.data || []).map((m) => ({ id: m.id, name: m.id, context: m.context_window ?? null, owner: m.owned_by || null, chat: !/embed|whisper|tts|dall-e|moderation|audio|image|transcribe|realtime|guard|orpheus|playai/i.test(m.id) })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+function usageOf(id, ns) { const p = publicProviders(ns).providers[id] || {}; const u = p.usage || {}; return { u: { requests: 0, input: 0, output: 0, ...u, ...(u.day !== today() ? { day: today(), dayRequests: 0 } : {}) }, limit: p.dailyLimit ?? DEFAULT_DAILY_LIMIT, shared: !!p.sharedByOwner }; }
+function countUsage(id, ns, usage) {
+  const { u, shared } = usageOf(id, ns);
+  if (shared) return; // a shared key's usage is recorded on the owner's entry by the hub
+  updateMeta(id, { usage: { ...u, requests: u.requests + 1, dayRequests: (u.dayRequests || 0) + 1, input: u.input + (usage?.input || 0), output: u.output + (usage?.output || 0), last: now() } }, ns);
+}
+
+/** one request to the provider: { text, usage: { input, output }, model, ms } (usage counted, daily limit enforced) */
+export async function chatFull(id, { system, user, model, signal, timeoutMs = 120000, ns = null, key: directKey = null, base = null, json = true, maxTokens = 16000 }) {
+  const key = keyOr(id, ns, directKey);
+  const { u, limit } = usageOf(id, ns);
+  if (!directKey && limit > 0 && (u.dayRequests || 0) >= limit) throw new ProviderError('rate_limit', `Daily limit reached: ${limit} requests to ${TEXT_PROVIDERS[id]?.name || id} today (set in Connect AI). Nothing was sent.`);
+  const t0 = Date.now();
+  let out;
+  if (id === 'anthropic') {
+    try { const r = await anth.message(key, { system, user, model, signal, timeoutMs, json, maxTokens }); out = { text: r.text, usage: r.usage, model: r.model }; }
+    catch (e) { throw e.kind ? new ProviderError(e.kind, e.message) : anthErr(e); }
+  } else if (id === 'gemini') {
     const P = TEXT_PROVIDERS.gemini, m = model || P.model;
-    const r = await call(`${P.base}/models/${encodeURIComponent(m)}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.9, responseMimeType: 'application/json' } }) }, { timeoutMs, signal });
+    const r = await call(`${P.base}/models/${encodeURIComponent(m)}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.9, maxOutputTokens: Math.min(maxTokens, 8192), ...(json ? { responseMimeType: 'application/json' } : {}) } }) }, { timeoutMs, signal });
     const t = r.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
     if (!t) throw new ProviderError('invalid_response', `${causeOf('invalid_response')} (no text; finish reason ${r.candidates?.[0]?.finishReason || 'none'})`);
-    return t;
+    out = { text: t, model: r.modelVersion || m, usage: { input: r.usageMetadata?.promptTokenCount ?? null, output: r.usageMetadata?.candidatesTokenCount ?? null } };
+  } else {
+    const P = TEXT_PROVIDERS[id];
+    if (!P) throw new ProviderError('not_found', 'Not a text provider');
+    // Groq: no JSON mode (its server-side check rejects long answers from some models and the failed try still counts
+    // against the free tier's tokens-per-minute) and a capped answer, because Groq counts the answer room in that limit.
+    const groq = id === 'groq';
+    const req = (strict) => call(`${base || baseOf(id, ns)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: strict ? 0.9 : 0.7, ...(groq ? { max_tokens: Math.max(1200, Math.min(maxTokens, 7600 - Math.ceil((system.length + user.length) / 3.5))), ...(/gpt-oss/.test(model || P.model) ? { reasoning_effort: 'low' } : {}) } : {}), ...(strict && !groq ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
+    let r;
+    // Groq's JSON mode rejects some long answers server-side ("Failed to validate JSON", HTTP 400). The callers parse and
+    // validate the JSON themselves, so one retry without JSON mode is safe; any other error is reported as it is.
+    try { r = await req(json); } catch (e) {
+      if (!(json && e.status === 400 && /validate JSON|json_validate_failed/i.test(e.message))) throw e;
+      r = await req(false);
+    }
+    const t = r.choices?.[0]?.message?.content || '';
+    if (!t) throw new ProviderError('invalid_response', `${causeOf('invalid_response')} (no text; finish reason ${r.choices?.[0]?.finish_reason || 'none'}${r.choices?.[0]?.finish_reason === 'length' ? ': the answer ran out of room' : ''})`);
+    out = { text: t, model: r.model || model || P.model, usage: { input: r.usage?.prompt_tokens ?? null, output: r.usage?.completion_tokens ?? null } };
   }
-  const P = TEXT_PROVIDERS[id];
-  if (!P) throw new ProviderError('not_found', 'Not a text provider');
-  const r = await call(`${base || baseOf(id, ns)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: 0.9, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
-  const t = r.choices?.[0]?.message?.content || '';
-  if (!t) throw new ProviderError('invalid_response', causeOf('invalid_response'));
-  return t;
+  if (!directKey) countUsage(id, ns, out.usage);
+  return { ...out, ms: Date.now() - t0 };
 }
+
+/** one chat completion; returns text */
+export async function chat(id, opts) { return (await chatFull(id, opts)).text; }

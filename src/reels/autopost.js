@@ -14,14 +14,17 @@ const PL = { instagram: { name: 'Instagram Reels', icon: '◎', color: '#e1306c'
 const jkt = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { timeZone: 'Asia/Jakarta', dateStyle: 'medium', timeStyle: 'short' }) + ' WIB' : '—');
 const stateBadge = (s) => `<span class="badge ${/published|scheduled-on|uploaded|posted/.test(s) ? 'ok' : /fail|interrupted/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 
+import { services, workerCard, bindWorkerCard } from './services.js';
+
 let A = null;
-export function unmountAutoPost() { if (A) clearInterval(A.timer); A = null; }
+export function unmountAutoPost() { if (A) { clearInterval(A.timer); clearTimeout(A.retry); } A = null; }
 export function autoPostPage() { return '<div id="apRoot" class="ap"><div class="card">Loading Auto Post…</div></div>'; }
 
 export async function mountAutoPost(root, ui) {
   unmountAutoPost();
   A = { root, ui, tab: 'overview', queueCat: 'all' };
   root.addEventListener('click', onClick);
+  bindWorkerCard(root, ui.toast, () => load());
   await load();
   const want = localStorage.getItem('ap.edit');
   if (A && want) { localStorage.removeItem('ap.edit'); const p = A.posts.find((x) => x.id === want); if (p) composer(p); }
@@ -29,22 +32,47 @@ export async function mountAutoPost(root, ui) {
 }
 
 async function load() {
+  clearTimeout(A?.retry);
+  const svc = await services();
+  if (!A) return;
+  A.svc = svc;
+  const h = svc.worker.health;
+  if (!h || !['online', 'degraded'].includes(h.status)) {
+    // Auto Post data (accounts, queue, history) is kept by the worker, so it cannot be read while the worker is off.
+    // The page stays usable: real statuses, the reason, Start/Restart/Test/Logs, and automatic retry with backoff.
+    A.fails = (A.fails || 0) + 1;
+    const wait = Math.min(30, 3 * 2 ** Math.min(A.fails - 1, 4));
+    A.root.innerHTML = `${workerCard(svc.worker)}
+      <div class="card svc-grid">${[['AUTO POST SERVICE', 'Offline (runs inside the video worker)'], ['INSTAGRAM', 'Unknown until the worker is back'], ['TIKTOK', 'Unknown until the worker is back'], ['YOUTUBE', 'Unknown until the worker is back'], ['PUBLISHING QUEUE', 'Paused: nothing is published while the worker is off']].map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>
+      <p class="fine">Checking again in ${wait} s.</p>`;
+    A.retry = setTimeout(() => A && load(), wait * 1000);
+    return;
+  }
+  A.fails = 0;
   try {
     const [status, accounts, posts, history, downloads] = await Promise.all([api('/api/auto-post/status'), api('/api/auto-post/accounts'), api('/api/auto-post/posts'), api('/api/auto-post/history'), api('/api/downloads')]);
     if (!A) return;
-    Object.assign(A, { status, accounts, posts, history, videos: downloads.items.filter((x) => x.status === 'completed' && !x.missing) });
+    Object.assign(A, { status, accounts, posts, history, videos: downloads.items.filter((x) => x.status === 'completed' && !x.missing), loadError: null });
   } catch (e) {
     if (!A) return;
-    A.root.innerHTML = `<div class="card error-card"><h2>Video worker not reachable</h2><p>${esc(e.message)}</p><pre>npm run worker</pre></div>`;
+    A.root.innerHTML = `${workerCard(svc.worker)}<div class="card error-card"><h2>Auto Post data could not be loaded</h2><p>${esc(e.message)}</p><p class="fine">The worker is online, so this is an Auto Post error, not a connection problem. Retrying in 10 s.</p></div>`;
+    A.retry = setTimeout(() => A && load(), 10000);
     return;
   }
   render();
 }
 
+function serviceStrip() {
+  const set = A.status.settings;
+  const acc = Object.fromEntries(A.accounts.map((a) => [a.platform, a.status]));
+  const q = set.emergencyStop ? 'Error: emergency stop is on' : set.paused ? 'Paused' : 'Ready';
+  return `${workerCard(A.svc.worker)}<div class="card svc-grid">${[['AUTO POST SERVICE', A.status.lastTick ? `Online · scheduler ran ${new Date(A.status.lastTick).toLocaleTimeString()}` : 'Online · scheduler not run yet'], ['INSTAGRAM', acc.instagram], ['TIKTOK', acc.tiktok], ['YOUTUBE', acc.youtube], ['PUBLISHING QUEUE', q]].map(([k, v]) => `<div><b>${k}</b><span>${esc(v)}</span></div>`).join('')}</div>`;
+}
+
 function render() {
   if (!A) return;
   const st = A.status.stats;
-  A.root.innerHTML = `
+  A.root.innerHTML = `${serviceStrip()}
   <div class="card ap-top">
     <div><h2>AUTO POST</h2><p class="fine">Manage your connected accounts, schedule Roblox videos, and publish content across your social platforms.</p></div>
     <button class="btn" data-a="create" ${A.videos.length ? '' : 'disabled title="No completed videos yet"'}>+ CREATE POST</button>
@@ -61,7 +89,7 @@ function overview() {
     <div><h3>Connections</h3>${A.accounts.map((a) => `<p>${PL[a.platform].icon} <b>${PL[a.platform].name}</b> — ${stateBadge(a.status)} ${a.info?.name ? esc(a.info.name) : ''}</p>`).join('')}
     <h3>Next scheduled</h3>${A.posts.filter((p) => p.state === 'scheduled').slice(0, 5).map((p) => `<p>${jkt(p.scheduledAt)} · ${esc(p.title)} · ${Object.entries(p.platforms).filter(([, x]) => x.enabled).map(([k]) => PL[k].name).join(', ')}</p>`).join('') || '<p class="fine">Nothing scheduled.</p>'}</div>
     <div><h3>Notifications</h3>${n.map((x) => `<p class="fine ${x.kind === 'error' ? 'bad-t' : ''}">${new Date(x.at).toLocaleString()} — ${esc(x.msg)}</p>`).join('') || '<p class="fine">None yet.</p>'}
-    <h3>Worker</h3><p class="fine">Scheduler last ran: ${A.status.lastTick ? new Date(A.status.lastTick).toLocaleTimeString() : 'not yet (runs every 30 s)'}. ${A.status.workerLocal ? 'The scheduler runs inside the local worker on this PC: scheduled posts are only published while this computer and <code>npm run worker</code> are running. YouTube posts are uploaded at scheduling time and published by YouTube itself (status.publishAt), so they do not need this PC at publish time.' : ''}</p></div>
+    <h3>Worker</h3><p class="fine">Scheduler last ran: ${A.status.lastTick ? new Date(A.status.lastTick).toLocaleTimeString() : 'not yet (runs every 30 s)'}. ${A.status.workerLocal ? 'The scheduler runs inside the local worker on this PC: scheduled posts are only published while this computer and BloxStash (which starts the worker) are running. YouTube posts are uploaded at scheduling time and published by YouTube itself (status.publishAt), so they do not need this PC at publish time.' : ''}</p></div>
   </div>`;
 }
 

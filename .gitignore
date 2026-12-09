@@ -35,3 +35,16 @@ video-engine/skills-state.json
 
 # backups made when skills were reinstalled
 .claude/skills-backup/
+video-engine/.launcher.pid
+video-engine/logs/
+
+# V2 local data (Radar database + cached thumbnails, Remake imports/analysis, calendar, character images, skills)
+video-engine/radar/
+video-engine/remake/
+video-engine/char-images/
+video-engine/schedule.json
+video-engine/skills-registry.json
+video-engine/music/
+video-engine/.test-render-*/
+.claude/skills-disabled/
+video-engine/skills-pending.json

@@ -1,0 +1,27 @@
+/* Thumbnail Maker (src/reels/thumb.js) - dark theme, same tokens as the rest of the app */
+.th { position: relative; }
+.th-grid { display: grid; grid-template-columns: minmax(260px, 420px) 1fr; gap: 18px; align-items: start; }
+.th-preview { display: grid; gap: 8px; }
+.th-main { width: 100%; border-radius: 12px; background: #000; object-fit: contain; max-height: 66vh; }
+.th-main.th-square { aspect-ratio: 1; } .th-main.th-landscape { aspect-ratio: 16 / 9; }
+.th-side h3 { display: flex; justify-content: space-between; align-items: center; margin: 0 0 4px; }
+.th-side h4 { margin: 14px 0 6px; }
+.th-score { background: var(--accent, #7c4dff); color: #fff; border-radius: 999px; padding: 2px 10px; font-size: 14px; }
+.th-bars { display: grid; gap: 4px; margin: 8px 0; }
+.th-bars div { display: grid; grid-template-columns: 96px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; }
+.th-bars i { display: block; height: 8px; border-radius: 4px; background: rgba(255,255,255,.08); position: relative; overflow: hidden; }
+.th-bars i::after { content: ''; position: absolute; inset: 0 auto 0 0; width: var(--w); background: linear-gradient(90deg, #7c4dff, #22c55e); }
+.th-bars b { text-align: right; font-weight: 600; }
+.th-side input:not([type]), .th-side select { min-width: 0; flex: 1; }
+.th-range { display: grid; grid-template-columns: 96px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; }
+.th-cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+.th-cand { position: relative; display: grid; gap: 3px; text-align: left; padding: 6px; border-radius: 10px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.03); color: inherit; cursor: pointer; }
+.th-cand.on { border-color: #22c55e; box-shadow: 0 0 0 2px rgba(34,197,94,.35); }
+.th-cand img { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 6px; }
+.th-cand b { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.75); border-radius: 6px; padding: 1px 6px; font-size: 12px; }
+.th-cand span { font-size: 11px; font-weight: 600; } .th-cand small { font-size: 10px; color: var(--muted); line-height: 1.3; }
+.th-scrub { display: grid; grid-template-columns: 200px 1fr; gap: 14px; align-items: start; }
+.th-scrub video { width: 100%; aspect-ratio: 9 / 16; background: #000; border-radius: 10px; }
+.th-scrub input[type=range] { width: 100%; }
+.th-busy::after { content: attr(data-label); position: absolute; inset: 0; display: grid; place-items: center; background: rgba(10,10,20,.7); font-weight: 700; border-radius: 12px; }
+@media (max-width: 860px) { .th-grid, .th-scrub { grid-template-columns: 1fr; } }
