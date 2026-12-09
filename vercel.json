@@ -4,6 +4,7 @@
   "installCommand": "npm install --omit=dev --no-audit --no-fund",
   "buildCommand": "node server/vercel-check.mjs",
   "outputDirectory": "online",
+  "regions": ["syd1"],
   "functions": {
     "api/hub.mjs": {
       "maxDuration": 60,
