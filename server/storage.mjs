@@ -12,6 +12,8 @@ export function makeStorage({ url = process.env.SUPABASE_URL, key = process.env.
     const base = url.replace(/\/$/, '') + '/storage/v1';
     // new Supabase secret keys (sb_secret_...) are not JWTs: send them as apikey only; legacy service_role JWTs go in both
     const H = key.startsWith('sb_') ? { apikey: key } : { Authorization: `Bearer ${key}`, apikey: key };
+    // what kind of key this is (never logged): sb_secret_ / sb_publishable_ / legacy JWT with a role claim
+    const keyKind = key.startsWith('sb_secret_') ? 'secret' : key.startsWith('sb_publishable_') ? 'publishable' : (() => { try { return JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()).role === 'service_role' ? 'secret' : 'anon'; } catch { return 'unknown'; } })();
     const call = async (p, opt = {}) => {
       const r = await fetch(base + p, { ...opt, headers: { ...H, 'Content-Type': 'application/json', ...(opt.headers || {}) } });
       const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch { /* text */ }
@@ -20,7 +22,12 @@ export function makeStorage({ url = process.env.SUPABASE_URL, key = process.env.
     };
     return {
       kind: 'supabase',
-      async init() { try { await call('/bucket', { method: 'POST', body: JSON.stringify({ id: bucket, name: bucket, public: false, file_size_limit: 200 * 1024 * 1024 }) }); } catch (e) { if (!/exist|409|400/.test(e.message)) throw e; } },
+      // the bucket is made on first start; a wrong key type is named instead of failing later on every upload
+      async init() {
+        if (keyKind === 'publishable' || keyKind === 'anon') throw new Error(`SUPABASE_SERVICE_ROLE_KEY is the ${keyKind === 'anon' ? 'anon (public)' : 'publishable'} key. Use the secret key (sb_secret_...) or the legacy service_role key from Supabase > Project Settings > API Keys.`);
+        try { await call(`/bucket/${bucket}`); return; } catch (e) { if (e.status !== 400 && e.status !== 404) throw e; }
+        await call('/bucket', { method: 'POST', body: JSON.stringify({ id: bucket, name: bucket, public: false, file_size_limit: 200 * 1024 * 1024 }) });
+      },
       async uploadUrl(p) { const d = await call(`/object/upload/sign/${bucket}/${p}`, { method: 'POST', headers: { 'x-upsert': 'true' }, body: '{}' }); return { url: base + d.url, method: 'PUT' }; },
       async downloadUrl(p, name, seconds = 3600) { const d = await call(`/object/sign/${bucket}/${p}`, { method: 'POST', body: JSON.stringify({ expiresIn: seconds }) }); return encodeURI(base + d.signedURL) + (name ? `&download=${encodeURIComponent(name)}` : ''); },
       async remove(paths) { if (paths.length) await call(`/object/${bucket}`, { method: 'DELETE', body: JSON.stringify({ prefixes: paths }) }); },

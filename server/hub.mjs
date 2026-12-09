@@ -45,7 +45,7 @@ const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KE
 const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
-let db, auth, store, google, owner;
+let db, auth, store, google, owner, storageProblem = null, migrationProblem = null;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
 // Start-up runs on the first request and is retried on the next one if it failed (e.g. a wrong DATABASE_URL), so a
@@ -80,14 +80,17 @@ async function boot() {
   google = makeGoogle({ origin: ORIGIN, secret: AGENT_TOKEN + ':google', testUrls });
   auth = makeAuth(db, { setupCode: SETUP_CODE, ownerEmail: OWNER_EMAIL, ownerName: OWNER_NAME, googleOn: google.enabled });
   store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
-  await store.init().catch((e) => console.error('storage init:', redact(e.message)));
+  storageProblem = null;
+  await store.init().catch((e) => { storageProblem = redact(e.message); console.error('storage init:', storageProblem); });
   owner = makeOwner({ db, auth, store, agentInfo });
   // schema changes are additive (an older release still runs) and the data is backed up first
   await stage('database', async () => {
     const cur = Number(JSON.parse((await db.one("SELECT v FROM meta WHERE k='schema_version'"))?.v || '1'));
     if (cur < SCHEMA_VERSION) {
-      if (Number((await db.one('SELECT COUNT(*) AS n FROM users')).n) > 0) await owner.backup(null, `before-schema-${SCHEMA_VERSION}`);
-      await migrateAdded(db);
+      // no backup, no change: the site keeps running on the current schema and says why
+      let backedUp = true;
+      if (Number((await db.one('SELECT COUNT(*) AS n FROM users')).n) > 0) await owner.backup(null, `before-schema-${SCHEMA_VERSION}`).catch((e) => { backedUp = false; migrationProblem = `Database update to schema ${SCHEMA_VERSION} is waiting: the backup before it could not be saved (${redact(e.message)}).`; console.error(migrationProblem); });
+      if (backedUp) { await migrateAdded(db); migrationProblem = null; }
     }
   });
   await stage('database', async () => { if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`); });
@@ -246,7 +249,7 @@ async function authRoutes(req, res, url, u) {
 // ---- Owner Control: only the verified owner (checked here on every request, never in the browser)
 async function ownerRoutes(req, res, p, m, u) {
   if (!auth.isOwner(u)) { await auth.log(u.id, 'owner.denied', p); return send(res, 403, { error: 'Owner Control is only for the owner.' }); }
-  if (p === '/api/owner/overview' && m === 'GET') return send(res, 200, await owner.overview());
+  if (p === '/api/owner/overview' && m === 'GET') return send(res, 200, { ...(await owner.overview()), problems: [storageProblem && `Storage: ${storageProblem}`, migrationProblem].filter(Boolean) });
   if (p === '/api/owner/backups' && m === 'GET') return send(res, 200, { backups: await owner.backups() });
   if (p === '/api/owner/backups' && m === 'POST') return send(res, 200, await owner.backup(u, 'manual'));
   if (p === '/api/owner/updates' && m === 'GET') return send(res, 200, await owner.checkUpdates());
@@ -402,7 +405,7 @@ export async function handler(req, res) {
   if (MISSING.length) return send(res, 503, { ok: false, error: `Server settings missing in Vercel > Settings > Environment Variables: ${MISSING.join(', ')}. Add them, then Redeploy.` });
   if (!(await ready())) return send(res, 503, { ok: false, error: `Server start-up failed at: ${bootFailure?.step}. ${bootFailure?.hint}`, cause: bootFailure?.cause });
   try {
-    if (url.pathname === '/healthz') return send(res, 200, { ok: true, version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
+    if (url.pathname === '/healthz') return send(res, 200, { ok: !storageProblem && !migrationProblem, problems: [storageProblem && `Storage: ${storageProblem}`, migrationProblem].filter(Boolean), version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
     if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
     const isApi = url.pathname.startsWith('/api/'), isAuth = url.pathname.startsWith('/auth/');

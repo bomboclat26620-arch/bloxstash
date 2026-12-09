@@ -3,6 +3,11 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.1.1 - 2026-12-09
+- The site keeps running when the storage bucket cannot be made or a backup cannot be saved; the database change
+  then waits, and /healthz and Owner Control name the exact problem (for example the wrong Supabase key type).
+- Storage start-up no longer hides errors: it checks the bucket, creates it if missing, and reports failures.
+
 ## v1.1.0 - 2026-12-09
 - Sign in with Google. The owner (OWNER_EMAIL, shown as OWNER_DISPLAY_NAME) signs in only with a Google-verified
   email; the account made earlier with the setup code is linked to it, so projects are kept.
