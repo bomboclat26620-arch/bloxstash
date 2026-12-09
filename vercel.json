@@ -16,6 +16,7 @@
     { "source": "/agent/:path*", "destination": "/api/hub?__p=/agent/:path*" },
     { "source": "/healthz", "destination": "/api/hub?__p=/healthz" }
   ],
+  "crons": [{ "path": "/api/cron/tick", "schedule": "0 2 * * *" }],
   "headers": [
     {
       "source": "/(.*)",

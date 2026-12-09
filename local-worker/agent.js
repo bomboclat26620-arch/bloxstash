@@ -126,6 +126,14 @@ async function applyLibraryChanges() {
 }
 
 log(`BloxStash render agent on ${NAME}: hub ${HUB}`);
+// Auto Post: once a minute the hub runs posts that are due (uploads a member allowed, checks scheduled ones). Separate
+// from the render loop, so a long render never delays a post. The hub does the posting itself: the social tokens never
+// come to this PC.
+let ticking = false;
+setInterval(async () => {
+  if (ticking) return; ticking = true;
+  try { const r = await hub('/agent/tick'); if (r.ran) log(`auto post: ${r.ran} post(s) handled`); } catch (e) { log(`auto post check: ${e.message}`); } finally { ticking = false; }
+}, 60000);
 let lastLib = 0, first = true;
 for (;;) {
   try {

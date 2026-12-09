@@ -272,3 +272,27 @@ td select { padding: 6px 8px; width: auto; }
 [data-theme="light"] #toast { background: #ffffff; border-color: #dcd9ea; color: #17151f; }
 [data-theme="light"] .gbtn { border: 1px solid #dcd9ea; }
 [data-theme="light"] video, [data-theme="light"] img.sheet { background: #e9e7f1; }
+
+/* ---- Auto Post and Analytics */
+.acct { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.acct h3 { display: flex; gap: 8px; align-items: center; margin: 0 0 6px; font-size: 15px; }
+.acct-pic { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.offer { margin: 10px 0; }
+.offer-thumb { width: 72px; height: 128px; object-fit: cover; border-radius: 10px; flex: none; display: grid; place-items: center; background: var(--item); font-size: 24px; }
+.mode-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; margin: 8px 0; cursor: pointer; }
+.mode-opt.on { border-color: var(--purple); background: rgba(124, 58, 237, 0.08); }
+.mode-opt small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; font-weight: 400; }
+.table-wrap { overflow-x: auto; }
+.table-wrap table { width: 100%; font-size: 12.5px; border-collapse: collapse; }
+.table-wrap th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.table-wrap td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.vtable tr[data-a] { cursor: pointer; } .vtable tr[data-a]:hover td { background: var(--item); }
+.vt { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; }
+.agenda-thumb { width: 32px; height: 56px; object-fit: cover; border-radius: 6px; }
+.chart { width: 100%; height: auto; margin: 6px 0 14px; }
+.chart .axis { stroke: var(--line); stroke-width: 1; }
+.chart .line { fill: none; stroke: var(--purple-hi); stroke-width: 2; stroke-linejoin: round; }
+.chart .dot { fill: var(--purple-hi); }
+.chart .lbl { fill: var(--muted); font-size: 11px; }
+[data-theme="light"] .mode-opt.on { background: rgba(124, 58, 237, 0.06); }
+[data-theme="light"] .chart .line { stroke: var(--purple); } [data-theme="light"] .chart .dot { fill: var(--purple); }

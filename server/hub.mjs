@@ -25,6 +25,7 @@ import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
 import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
+import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERCEL = !!process.env.VERCEL;
@@ -51,7 +52,7 @@ const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code
 let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
-let db, auth, store, google, owner, storageProblem = null, migrationProblem = null;
+let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
 // Start-up runs on the first request and is retried on the next one if it failed (e.g. a wrong DATABASE_URL), so a
@@ -82,7 +83,7 @@ async function boot() {
     await migrate(db);
   });
   // test-only Google endpoints (never on Vercel)
-  const testUrls = !VERCEL && process.env.BX_GOOGLE_TEST_BASE ? { auth: `${process.env.BX_GOOGLE_TEST_BASE}/auth`, token: `${process.env.BX_GOOGLE_TEST_BASE}/token` } : null;
+  const testUrls = !VERCEL && process.env.BX_GOOGLE_TEST_BASE ? { auth: `${process.env.BX_GOOGLE_TEST_BASE}/auth`, token: `${process.env.BX_GOOGLE_TEST_BASE}/token`, revoke: `${process.env.BX_GOOGLE_TEST_BASE}/revoke` } : null;
   google = makeGoogle({ origin: ORIGIN, secret: AGENT_TOKEN + ':google', testUrls });
   auth = makeAuth(db, { setupCode: SETUP_CODE, ownerEmail: OWNER_EMAIL, ownerName: OWNER_NAME, googleOn: google.enabled });
   store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
@@ -93,6 +94,9 @@ async function boot() {
   radar = makeRadar({ db, keyFor, chatFor });
   for (const stmt of WORKSPACE_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   ws = makeWorkspace({ db, libSnapshot, metaGet });
+  for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  // test-only YouTube endpoints (never on Vercel)
+  social = makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, testBase: !VERCEL && process.env.BX_YT_TEST_BASE ? process.env.BX_YT_TEST_BASE : null });
   // schema changes are additive (an older release still runs) and the data is backed up first
   await stage('database', async () => {
     const cur = Number(JSON.parse((await db.one("SELECT v FROM meta WHERE k='schema_version'"))?.v || '1'));
@@ -265,8 +269,30 @@ async function authRoutes(req, res, url, u) {
   }
   if (p === '/auth/google/callback' && m === 'GET') {
     cookieList(res, `bx_g=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0${SECURE ? '; Secure' : ''}`);
-    try { const who = await google.callback(url, cookies(req).bx_g); setCookie(res, await auth.googleSignIn(who, ip, ua)); res.writeHead(302, { Location: '/#/home', 'Cache-Control': 'no-store' }); return res.end(); }
-    catch (e) { if (!Number.isInteger(e.code)) console.error('google sign-in:', e); res.writeHead(302, { Location: `/#/signin-error/${encodeURIComponent(Number.isInteger(e.code) ? e.message : 'Google sign-in failed on the server.')}` }); return res.end(); }
+    let purpose = null;
+    try {
+      const who = await google.callback(url, cookies(req).bx_g); purpose = who.purpose;
+      if (who.purpose === 'youtube') {
+        if (!u || u.id !== who.uid) throw err(403, 'Sign in to BloxStash in this browser first, then connect YouTube again.');
+        const acc = await social.connectYouTube(u.id, who); await auth.log(u.id, 'youtube.connected', acc.name, ip);
+        res.writeHead(302, { Location: '/#/autopost/connected', 'Cache-Control': 'no-store' }); return res.end();
+      }
+      setCookie(res, await auth.googleSignIn(who, ip, ua)); res.writeHead(302, { Location: '/#/home', 'Cache-Control': 'no-store' }); return res.end();
+    }
+    catch (e) {
+      if (!Number.isInteger(e.code)) console.error('google callback:', e);
+      const msg = Number.isInteger(e.code) ? e.message : purpose ? 'Connecting YouTube failed on the server.' : 'Google sign-in failed on the server.';
+      res.writeHead(302, { Location: purpose || (u && /youtube|channel|permission/i.test(msg)) ? `/#/autopost/error/${encodeURIComponent(msg)}` : `/#/signin-error/${encodeURIComponent(msg)}` }); return res.end();
+    }
+  }
+  // connect a YouTube channel (the member's own Google account; separate from signing in)
+  if (p === '/auth/youtube/start' && m === 'GET') {
+    if (!u) { res.writeHead(302, { Location: '/' }); return res.end(); }
+    try {
+      const scopes = [YT_SCOPES.upload, YT_SCOPES.read, YT_SCOPES.analytics, ...(url.searchParams.get('revenue') === '1' ? [YT_SCOPES.money] : [])];
+      const g = google.start({ purpose: 'youtube', uid: u.id, scopes });
+      cookieList(res, `bx_g=${g.cookie}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=600${SECURE ? '; Secure' : ''}`); res.writeHead(302, { Location: g.location, 'Cache-Control': 'no-store' }); return res.end();
+    } catch (e) { res.writeHead(302, { Location: `/#/autopost/error/${encodeURIComponent(e.message)}` }); return res.end(); }
   }
   if (p === '/auth/setup' && m === 'POST') { const b = await body(req); await auth.setupOwner(b, ip); setCookie(res, await auth.login(b, ip, ua)); return send(res, 200, { ok: true }); }
   if (p === '/auth/login' && m === 'POST') { setCookie(res, await auth.login(await body(req), ip, ua)); return send(res, 200, { ok: true }); }
@@ -380,11 +406,72 @@ async function apiRoutes(req, res, url, u) {
     return send(res, 200, await prefsSet(u, patch));
   }
   // ---- Schedule (a posting plan per member, in their time zone; posting itself arrives with Auto Post)
-  if (p === '/api/schedule' && m === 'GET') return send(res, 200, { items: await ws.listSchedule(u, STR(url.searchParams.get('from') || '0000', 30), STR(url.searchParams.get('to') || '9999', 30)), platforms: PLATFORMS });
-  if (p === '/api/schedule' && m === 'POST') return send(res, 200, await ws.saveSchedule(u, await body(req)));
+  if (p === '/api/schedule' && m === 'GET') {
+    const items = await ws.listSchedule(u, STR(url.searchParams.get('from') || '0000', 30), STR(url.searchParams.get('to') || '9999', 30));
+    const posts = await social.postsFor(items.map((i) => i.id));
+    const acc = social.accountView(await social.account(u.id));
+    return send(res, 200, { items: items.map((i) => ({ ...i, post: posts[i.id] })), platforms: PLATFORMS, youtube: acc, platformStatus: PLATFORM_STATUS, agent: await agentInfo() });
+  }
+  if (p === '/api/schedule' && m === 'POST') {
+    editor(); const b = await body(req);
+    if (b.state !== 'cancelled' && await social.duplicate(u.id, STR(b.projectId, 60), STR(b.platform, 20))) throw err(409, 'This video is already on your calendar for that platform.');
+    const it = await ws.saveSchedule(u, b); await social.ensurePost(u.id, it.id); return send(res, 200, it); }
   if ((x = p.match(/^\/api\/schedule\/([\w-]{36})$/))) {
-    if (m === 'PUT') return send(res, 200, await ws.saveSchedule(u, await body(req), x[1]));
-    if (m === 'DELETE') { await ws.deleteSchedule(u, x[1]); return send(res, 200, { ok: true }); }
+    if (m === 'PUT') {
+      const b = await body(req);
+      const cur = await db.one('SELECT * FROM schedule WHERE id=$1 AND user_id=$2', [x[1], u.id]);
+      const onlyState = cur && Object.keys(b).every((k) => k === 'state');
+      if (!onlyState || b.state === 'cancelled') await social.guardEdit(u, x[1]);
+      const it = await ws.saveSchedule(u, b, x[1]);
+      if ('state' in b && cur && b.state !== cur.state) await social.cancelled(u, x[1], it.state);
+      return send(res, 200, it);
+    }
+    if (m === 'DELETE') { await social.guardEdit(u, x[1]); await db.q('DELETE FROM posts WHERE schedule_id=$1 AND user_id=$2', [x[1], u.id]); await ws.deleteSchedule(u, x[1]); return send(res, 200, { ok: true }); }
+  }
+  if ((x = p.match(/^\/api\/schedule\/([\w-]{36})\/(publishing|publish-now|draft)$/)) && m === 'POST') {
+    editor(); const b = await body(req);
+    if (x[2] === 'publishing') return send(res, 200, await social.setPublish(u, x[1], { allow: !!b.allow, visibility: b.visibility, qaOverride: !!b.qaOverride }));
+    if (x[2] === 'publish-now') return send(res, 200, await social.publishNow(u, x[1], { visibility: b.visibility, qaOverride: !!b.qaOverride }));
+    return send(res, 200, await social.toDraft(u, x[1]));
+  }
+  // ---- Auto Post: connected accounts, approval mode and rules, waiting videos, history
+  if (p === '/api/autopost' && m === 'GET') {
+    const prefs = await prefsGet(u);
+    return send(res, 200, { youtube: social.accountView(await social.account(u.id)), googleReady: google.enabled, platformStatus: PLATFORM_STATUS, modes: MODES, rules: cleanRules(prefs.autopost || {}), rpm: prefs.rpm || null,
+      offers: await social.offers(u.id), history: await social.historyList(u.id, 100), notices: await social.notices(u.id), platforms: PLATFORMS, agent: await agentInfo() });
+  }
+  if (p === '/api/autopost/rules' && m === 'PUT') {
+    editor(); const b = await body(req), cur = cleanRules((await prefsGet(u)).autopost || {});
+    const next = cleanRules(b, cur);
+    if (next.mode !== cur.mode && next.mode !== 'A' && b.confirm !== true) throw err(400, 'Turning on Auto Allow needs your confirmation.');
+    if (!next.platforms.length) throw err(400, 'Pick at least one platform.');
+    await prefsSet(u, { autopost: next });
+    if (next.mode !== cur.mode) await db.q('INSERT INTO approval_history(id,user_id,mode,action,by_user,note,at) VALUES($1,$2,$3,$4,$5,$6,$7)', [crypto.randomUUID(), u.id, next.mode, 'mode-changed', u.id, `${MODES[cur.mode]} -> ${MODES[next.mode]}`, now()]);
+    return send(res, 200, next);
+  }
+  if ((x = p.match(/^\/api\/autopost\/offers\/([\w-]{36})$/)) && m === 'POST') { editor(); return send(res, 200, await social.decideOffer(u, x[1], await body(req))); }
+  if (p === '/api/autopost/youtube/test' && m === 'POST') return send(res, 200, await social.testConnection(u.id));
+  if (p === '/api/autopost/youtube' && m === 'DELETE') { const r = await social.disconnect(u.id); await auth.log(u.id, 'youtube.disconnected', null, ipOf(req)); return send(res, 200, r); }
+  // per-platform post text for a project (AI draft, the member's edits are kept)
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/post-meta\/(youtube|tiktok|instagram)(\/write)?$/))) {
+    const pr = await getP(u, x[1], m !== 'GET');
+    const cur = pr.data.postMeta?.[x[2]] || null;
+    if (m === 'GET') return send(res, 200, { meta: cur || social.defaultMeta(pr), saved: !!cur });
+    editor();
+    if (x[3] && m === 'POST') { pr.data.postMeta = { ...(pr.data.postMeta || {}), [x[2]]: await social.writeMeta(u, pr, x[2]) }; await saveP(pr); return send(res, 200, { meta: pr.data.postMeta[x[2]], saved: true }); }
+    if (!x[3] && m === 'PUT') { pr.data.postMeta = { ...(pr.data.postMeta || {}), [x[2]]: social.cleanMeta(await body(req), cur) }; await saveP(pr); return send(res, 200, { meta: pr.data.postMeta[x[2]], saved: true }); }
+  }
+  // ---- Analytics (real API numbers only) and revenue
+  if (p === '/api/analytics' && m === 'GET') { const q = Object.fromEntries(url.searchParams); return send(res, 200, { ...(await social.overview(u.id, { period: STR(q.period || '28d', 10), from: q.from, to: q.to, refresh: q.refresh === '1' })), subscribers: await social.subscriberHistory(u.id), manual: await social.manualList(u.id), rpm: (await prefsGet(u)).rpm || null }); }
+  if ((x = p.match(/^\/api\/analytics\/video\/([\w-]{6,20})$/)) && m === 'GET') { const q = Object.fromEntries(url.searchParams); return send(res, 200, await social.videoDetail(u.id, x[1], { period: STR(q.period || '28d', 10), from: q.from, to: q.to })); }
+  if (p === '/api/revenue/manual' && m === 'POST') return send(res, 200, { manual: await social.manualAdd(u.id, await body(req)) });
+  if ((x = p.match(/^\/api\/revenue\/manual\/([\w-]{36})$/)) && m === 'DELETE') { await social.manualDelete(u.id, x[1]); return send(res, 200, { manual: await social.manualList(u.id) }); }
+  if (p === '/api/revenue/rpm' && m === 'PUT') {
+    const b = await body(req);
+    if (b.youtube === null || b.youtube === '') return send(res, 200, await prefsSet(u, { rpm: null }));
+    const v = Number(b.youtube), c = STR(b.currency || 'USD', 3).toUpperCase();
+    if (!Number.isFinite(v) || v < 0 || v > 1000 || !/^[A-Z]{3}$/.test(c)) throw err(400, 'RPM is a number (money per 1,000 views) with a 3-letter currency.');
+    return send(res, 200, await prefsSet(u, { rpm: { youtube: v, currency: c } }));
   }
   // ---- Radar (each member's saved references and analyses are private)
   if (p === '/api/radar/categories') return send(res, 200, { categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) });
@@ -432,7 +519,7 @@ async function apiRoutes(req, res, url, u) {
         rendering: mine.filter((r) => ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(r.status)).length, stories: mine.filter((r) => JSON.parse(r.data).script).length,
         characters: lib.characters.length, worlds: lib.worlds.length, creatorNew: await radar.newCount(u).catch(() => 0), radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
         providers: Object.values(keys).filter((k) => k.status?.state === 'connected' || k.sharedByOwner).length },
-      upcoming: await ws.upcoming(u), recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
+      upcoming: await ws.upcoming(u), notices: await social.notices(u.id), recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
       system: { database: { ok: true, ms: dbMs }, storage: { ok: !storageProblem, problem: storageProblem }, renderPc: await agentInfo(), skills,
         ai: Object.entries(keys).filter(([k]) => TEXT_PROVIDERS[k]).map(([k, v]) => ({ id: k, name: TEXT_PROVIDERS[k].name, state: v.sharedByOwner ? 'shared by owner' : v.status?.state || 'saved, not tested' })) },
     });
@@ -475,6 +562,7 @@ async function agentRoutes(req, res, url) {
   // a restarted agent takes back its unfinished jobs at once (it reattaches to renders still running on the PC)
   if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
   if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
+  if (p === '/agent/tick') return send(res, 200, await social.tick());
   if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
   if (p === '/agent/library-result') { await ws.agentResult(STR(b.id, 60), !!b.ok, b.error); return send(res, 200, { ok: true }); }
   if (p === '/agent/hello') { if (b.library) await metaSet('library', { characters: (b.library.characters || []).slice(0, 200), worlds: (b.library.worlds || []).slice(0, 50), at: now() }); return send(res, 200, { ok: true }); }
@@ -500,6 +588,7 @@ async function agentRoutes(req, res, url) {
       await db.q("UPDATE jobs SET state='done', progress=$1, updated_at=$2 WHERE id=$3", [JSON.stringify({ done: true }), now(), j.id]);
       Object.assign(pr.data, { durationCheck: b.durationCheck || pr.data.durationCheck, qa: b.qa || pr.data.qa, video: j.kind === 'final' ? b.video : pr.data.video, lastError: null });
       pr.status = j.kind === 'preview' ? 'stills_ready' : 'done';
+      if (j.kind === 'final') { await saveP(pr); await social.videoReady(pr, v, j.id).catch((e) => console.error('auto post:', e.message)); return send(res, 200, { ok: true }); }
     } else {
       await db.q("UPDATE jobs SET state='failed', error=$1, updated_at=$2 WHERE id=$3", [STR(b.error, 800), now(), j.id]);
       Object.assign(pr.data, { lastError: { at: now(), stage: STR(b.stage, 40), message: STR(b.error, 800) }, durationCheck: b.durationCheck || pr.data.durationCheck });
@@ -532,6 +621,12 @@ export async function handler(req, res) {
     if (url.pathname === '/healthz') return send(res, 200, { ok: !storageProblem && !migrationProblem, problems: [storageProblem && `Storage: ${storageProblem}`, migrationProblem].filter(Boolean), version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
     if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
+    if (url.pathname === '/api/cron/tick') {
+      // Vercel Cron sends CRON_SECRET when it is set; without it the call only runs work members already allowed
+      if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) return send(res, 401, { error: 'bad cron secret' });
+      const last = await metaGet('cronTick', null); if (last && Date.now() - Date.parse(last) < 5 * 60000) return send(res, 200, { ok: true, skipped: 'ran less than 5 minutes ago' });
+      await metaSet('cronTick', now()); return send(res, 200, { ok: true, ...(await social.tick()) });
+    }
     const isApi = url.pathname.startsWith('/api/'), isAuth = url.pathname.startsWith('/auth/');
     if ((isApi || isAuth) && !csrfOk(req)) return send(res, 403, { error: 'Cross-site request refused.' });
     if ((isApi || isAuth) && !rateOk(req)) return send(res, 429, { error: 'Too many requests; slow down.' });

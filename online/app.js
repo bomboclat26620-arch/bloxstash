@@ -56,11 +56,11 @@ async function boot() {
 window.addEventListener('hashchange', () => { if (ME) route(); });
 
 // ------------------------------------------------------------------ shell
-const TITLES = { characters: ['Characters', 'Your blocky cast. Saved by the render PC into the library the 3D renderer uses.'], worlds: ['Worlds', 'The 3D towns your stories happen in.'], skills: ['Skills', 'The production skills behind every story and video.'], schedule: ['Schedule', 'Plan when each video goes out. Default time zone: Asia/Jakarta.'], home: ['Home', 'Your workspace at a glance, from real data.'], radar: ['Radar', 'Roblox story inspiration from YouTube: save, analyse, create your own version.'], videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
+const TITLES = { characters: ['Characters', 'Your blocky cast. Saved by the render PC into the library the 3D renderer uses.'], worlds: ['Worlds', 'The 3D towns your stories happen in.'], skills: ['Skills', 'The production skills behind every story and video.'], schedule: ['Schedule', 'Plan when each video goes out. Default time zone: Asia/Jakarta.'], autopost: ['Auto Post', 'Your connected channels, how new videos reach your calendar, and every approval.'], analytics: ['Analytics', 'Real numbers from your connected accounts. Nothing here is made up.'], home: ['Home', 'Your workspace at a glance, from real data.'], radar: ['Radar', 'Roblox story inspiration from YouTube: save, analyse, create your own version.'], videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
 function shell(tab, inner, title) {
   onClick = null; onChange = null;
   const a = ME.agent, [t, sub] = title || TITLES[tab] || TITLES.videos;
-  const nav = [['home', '⌂', 'Home'], ['radar', '◈', 'Radar'], ['maker', '▤', 'Video Maker'], ['videos', '▶', 'My Videos'], ['characters', '☺', 'Characters'], ['worlds', '⌖', 'Worlds'], ['schedule', '▦', 'Schedule'], ['skills', '✦', 'Skills'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
+  const nav = [['home', '⌂', 'Home'], ['radar', '◈', 'Radar'], ['maker', '▤', 'Video Maker'], ['videos', '▶', 'My Videos'], ['characters', '☺', 'Characters'], ['worlds', '⌖', 'Worlds'], ['schedule', '▦', 'Schedule'], ['autopost', '⇪', 'Auto Post'], ['analytics', '▲', 'Analytics'], ['skills', '✦', 'Skills'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
   const pc = `<span class="pc-pill ${a.online ? 'on' : 'off'}" title="Videos render on the owner's PC"><i></i>${a.online ? 'Render PC online' : 'Render PC offline'}</span>`;
   app.innerHTML = `<div class="shell"><aside id="sidebar">${BRAND}
     ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
@@ -90,6 +90,8 @@ async function route() {
   if (tab === 'worlds') return worldsPage();
   if (tab === 'skills') return skillsPage();
   if (tab === 'schedule') return schedulePage();
+  if (tab === 'autopost') return autopostPage(id, h.split('/').slice(2).join('/'));
+  if (tab === 'analytics') return analyticsPage(id, h.split('/')[2]);
   return homePage();
 }
 
@@ -279,8 +281,8 @@ async function homePage() {
   let h; try { h = await api('/api/home'); } catch (e) { return shell('home', `<p class="callout bad">${esc(e.message)}</p>`); }
   const s = h.stats, sys = h.system, ok = (v, t) => `<span class="badge ${v ? 'ok' : 'warn'}">${esc(t || (v ? 'OK' : 'Check'))}</span>`;
   const tile = (n, l) => `<div class="card stat"><b>${esc(n)}</b><span>${esc(l)}</span></div>`;
-  const qa = [['#/new', '✦', 'New Story'], ['#/maker', '▤', 'Open Video Maker'], ['#/radar', '◈', 'Open Radar'], ['#/skills', '✧', 'Skills'], ['#/schedule', '▦', 'Schedule'], ['#/ai', '⌁', 'Connect AI']];
-  shell('home', `<div class="hero"><div><span class="eyebrow">${esc(new Date(h.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</span>
+  const qa = [['#/new', '✦', 'New Story'], ['#/maker', '▤', 'Open Video Maker'], ['#/radar', '◈', 'Open Radar'], ['#/schedule', '▦', 'Schedule'], ['#/autopost', '⇪', 'Auto Post'], ['#/analytics', '▲', 'Analytics']];
+  shell('home', `${(h.notices || []).map((n) => `<a class="callout ${n.level === 'bad' ? 'bad' : ''}" href="#/autopost" style="display:block">${esc(n.text)}</a>`).join('')}<div class="hero"><div><span class="eyebrow">${esc(new Date(h.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</span>
       <h2>Welcome back, ${esc(h.user.name)}.</h2><p>BloxStash workspace · ${esc(h.user.role)}. Write a story, let your render PC turn it into a 55-second 3D video, then download it.</p>
       <div class="row">${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}<a class="btn ghost" href="#/radar">Scan Radar</a></div></div>
       <div class="qa">${qa.map(([hr, i, l]) => `<a class="qa-item" href="${hr}"><span>${i}</span>${esc(l)}</a>`).join('')}</div></div>
@@ -454,31 +456,57 @@ async function schedulePage() {
   const days = SCHED.view === 'month' ? 42 : SCHED.view === 'week' ? 7 : SCHED.view === 'day' ? 1 : 60;
   const start = SCHED.view === 'list' ? today : d0;
   const from = zonedToUtc(`${start}T00:00`, z).toISOString(), to = zonedToUtc(`${addDays(start, days)}T00:00`, z).toISOString();
-  const [{ items, platforms }, projects] = await Promise.all([api(`/api/schedule?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), api('/api/projects')]);
+  const [sched, projects] = await Promise.all([api(`/api/schedule?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), api('/api/projects')]);
+  const { items, platforms } = sched;
   const mine = projects.filter((p) => p.canWrite);
   const time = (iso, zone) => new Date(iso).toLocaleString(undefined, { timeZone: zone, hour: '2-digit', minute: '2-digit' });
   const full = (iso, zone) => new Date(iso).toLocaleString(undefined, { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const chip = (it) => `<button class="sched-chip ${it.state} p-${it.platform}" data-a="open" data-id="${it.id}" title="${esc(it.title)}">${esc(time(it.at, z))} ${esc(it.title)}</button>`;
+  const mark = (it) => ({ published: '✓ ', scheduled: '⏱ ', waiting: '⇪ ', uploading: '⇪ ', failed: '! ', paused: '! ', held: '! ' }[it.post?.state] || '');
+  const chip = (it) => `<button class="sched-chip ${it.state} p-${it.platform}" data-a="open" data-id="${it.id}" title="${esc(it.title)} · ${esc((PSTATE[it.post?.state] || [''])[0])}">${mark(it)}${esc(time(it.at, z))} ${esc(it.title)}</button>`;
   const byDay = {}; for (const it of items) (byDay[zday(new Date(it.at), z)] ||= []).push(it);
   const label = SCHED.view === 'month' ? new Date(`${SCHED.day}T12:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }) : SCHED.view === 'list' ? 'Next 60 days' : SCHED.view === 'day' ? new Date(`${SCHED.day}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }) : `Week of ${new Date(`${d0}T12:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })}`;
-  const head = `<div class="card row sched-head"><div class="seg">${[['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'List']].map(([v, l]) => `<button class="${SCHED.view === v ? 'on' : ''}" data-a="view" data-v="${v}">${l}</button>`).join('')}</div>
+  const head = `<div class="card row sched-head"><div class="seg">${[['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'Agenda']].map(([v, l]) => `<button class="${SCHED.view === v ? 'on' : ''}" data-a="view" data-v="${v}">${l}</button>`).join('')}</div>
     ${SCHED.view === 'list' ? '' : '<button class="ghost small" data-a="nav" data-v="-1">←</button><button class="ghost small" data-a="today">Today</button><button class="ghost small" data-a="nav" data-v="1">→</button>'}
     <b>${esc(label)}</b><span class="spacer"></span><select id="zone" style="width:auto">${ZONES.map((x) => `<option ${x === z ? 'selected' : ''}>${x}</option>`).join('')}</select>${ME.user.role === 'viewer' ? '' : '<button class="small" data-a="add">+ Schedule a video</button>'}</div>`;
   let body = '';
   if (SCHED.view === 'month' || SCHED.view === 'week') body = `<div class="cal ${SCHED.view}">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((w) => `<div class="cal-h">${w}</div>`).join('')}${Array.from({ length: days }, (_, i) => { const d = addDays(d0, i); return `<div class="cal-d ${d === today ? 'today' : ''} ${SCHED.view === 'month' && d.slice(0, 7) !== SCHED.day.slice(0, 7) ? 'out' : ''}" data-a="dayview" data-v="${d}"><span>${+d.slice(8)}</span>${(byDay[d] || []).map(chip).join('')}</div>`; }).join('')}</div>`;
-  else body = `<div class="card">${items.length ? items.map((it) => `<div class="row sched-row" data-a="open" data-id="${it.id}"><span class="badge ${it.state === 'cancelled' ? 'bad' : 'ok'}">${esc(it.state)}</span><b>${esc(full(it.at, z))}</b><span>${esc(it.title)}</span><span class="fine">${esc(it.platformName)}${it.zone !== z ? ` · set in ${esc(it.zone)}` : ''}</span></div>`).join('') : `<p class="fine">Nothing scheduled ${SCHED.view === 'day' ? 'on this day' : 'in the next 60 days'}.</p>`}</div>`;
-  shell('schedule', `${head}${body}<div id="sform"></div><p class="fine">Times are shown in ${esc(z)}. This is your posting plan: publishing to YouTube, TikTok and Instagram happens by hand until Auto Post is connected (next phase); nothing is posted automatically yet.</p>`);
+  else body = `<div class="card">${items.length ? items.map((it) => `<div class="row sched-row" data-a="open" data-id="${it.id}">${(() => { const th = mine.concat(projects).find((p) => p.id === it.projectId); const u = th && thumbOf(th); return u ? `<img class="agenda-thumb" src="${esc(u)}" alt="">` : ''; })()}<b>${esc(full(it.at, z))}</b><span>${esc(it.title)}</span><span class="fine">${esc(it.platformName)}${it.platform === 'youtube' && sched.youtube ? ` · ${esc(sched.youtube.name)}` : ''}${it.zone !== z ? ` · set in ${esc(it.zone)}` : ''}</span><span class="spacer"></span><span class="badge">${it.post?.approval === 'auto' ? 'Auto Allow' : 'Approved by you'}</span>${it.state === 'cancelled' ? '<span class="badge bad">cancelled</span>' : pbadge(it.post?.state, it.post)}</div>`).join('') : `<p class="fine">Nothing scheduled ${SCHED.view === 'day' ? 'on this day' : 'in the next 60 days'}.</p>`}</div>`;
+  shell('schedule', `${head}${body}<div id="sform"></div><p class="fine">Times are shown in ${esc(z)}. Nothing is published unless you allowed it for that post (or turned on mode C in <a href="#/autopost">Auto Post</a>). YouTube posts with a future time are uploaded early as private and YouTube publishes them at their time. Instagram and TikTok posting is not available yet: their entries are reminders.</p>`);
   const form = (it = null) => {
     if (!mine.length) return toast('Make a video first: only your own projects can be scheduled.');
     const local = it ? (() => { const p = zparts(new Date(it.at), z); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; })() : `${SCHED.day}T19:00`;
     $('#sform').innerHTML = `<div class="card"><h3>${it ? 'Edit scheduled post' : 'Schedule a video'}</h3><form id="sf"><div class="form-3"><label><span>Video</span><select name="projectId">${mine.map((p) => `<option value="${p.id}" ${it?.projectId === p.id ? 'selected' : ''}>${esc(p.title)}${p.status === 'done' ? '' : ' (not finished yet)'}</option>`).join('')}</select></label>
       <label><span>Platform</span><select name="platform">${Object.entries(platforms).map(([k, l]) => `<option value="${k}" ${it?.platform === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label><label><span>Date and time (${esc(z)})</span><input type="datetime-local" name="at" value="${local}" required></label></div>
-      <label><span>Caption</span><textarea name="caption" maxlength="2200" style="min-height:80px">${esc(it?.caption || '')}</textarea></label>
+      <label><span>Note for this post</span><textarea name="caption" maxlength="2200" style="min-height:60px">${esc(it?.caption || '')}</textarea></label><div id="postbox"></div>
       <div class="row"><button>${it ? 'Save' : 'Schedule'}</button>${it ? `<button type="button" class="ghost" data-a="state" data-id="${it.id}" data-v="${it.state === 'cancelled' ? 'planned' : 'cancelled'}">${it.state === 'cancelled' ? 'Restore' : 'Cancel post'}</button><button type="button" class="danger" data-a="del" data-id="${it.id}">Delete</button>` : ''}<button type="button" class="ghost" data-a="closeform">Close</button></div></form></div>`;
     $('#sf').addEventListener('submit', async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
       try { await api(it ? `/api/schedule/${it.id}` : '/api/schedule', it ? 'PUT' : 'POST', { projectId: d.projectId, platform: d.platform, caption: d.caption, zone: z, at: zonedToUtc(d.at, z).toISOString() }); toast(it ? 'Saved' : 'Scheduled'); schedulePage(); } catch (er) { toast(er.message); } });
     $('#sform').scrollIntoView({ behavior: 'smooth' });
+    OPEN = it; if (it) postBox(it);
   };
+  let OPEN = null;
+  async function postBox(it) {
+    const el = $('#postbox'); if (!el) return;
+    const ps = it.post || {}, yt = it.platform === 'youtube', live = ['uploading', 'scheduled', 'published'].includes(ps.state);
+    const proj = projects.find((p) => p.id === it.projectId), qaFailed = proj?.qa && proj.qa.passed === false, conn = sched.youtube?.status === 'connected';
+    let meta = null; if (yt && !live) meta = await api(`/api/projects/${it.projectId}/post-meta/youtube`).catch(() => null);
+    el.innerHTML = `<div class="callout"><div class="row">${it.state === 'cancelled' ? '<span class="badge bad">cancelled</span>' : pbadge(ps.state, ps)}<span class="badge">${ps.approval === 'auto' ? `Automatically approved under Auto Allow (mode ${esc(ps.mode)})` : 'Manually approved'}</span><span class="spacer"></span><a class="btn ghost small" href="#/p/${esc(it.projectId)}">View video</a>${ps.url ? `<a class="btn ghost small" href="${esc(ps.url)}" target="_blank" rel="noopener">On YouTube</a>` : ''}${ps.studio ? `<a class="btn ghost small" href="${esc(ps.studio)}" target="_blank" rel="noopener">YouTube Studio</a>` : ''}</div>
+      ${ps.error ? `<p class="err">${esc(ps.error)}</p>` : ''}${ps.detail ? `<p class="fine">${esc(ps.detail)}</p>` : ''}
+      ${!yt ? `<p class="fine">${esc(sched.platformStatus[it.platform] || '')}</p>` : live ? '<p class="fine">This video is on YouTube. To change its time, text or visibility, or to remove it, use YouTube Studio.</p>' : `
+        <h4>YouTube text <small class="fine">${meta?.saved ? `(${meta.meta.source === 'ai' ? `written by AI${meta.meta.by ? ` with ${esc(meta.meta.by)}` : ''}` : meta.meta.source === 'edited' ? 'your edit, kept' : 'from the story'})` : '(not saved yet: AI writes it from the story when it publishes, or write it now)'}</small></h4>
+        <label><span>Title</span><input id="mt" maxlength="100" value="${esc(meta?.meta.title || '')}"></label>
+        <label><span>Description</span><textarea id="md" maxlength="4500" style="min-height:70px">${esc(meta?.meta.description || '')}</textarea></label>
+        <label><span>Hashtags</span><input id="mh" value="${esc((meta?.meta.hashtags || []).join(' '))}"></label>
+        <div class="row"><button type="button" class="small ghost" data-a="metasave">Save text</button><button type="button" class="small ghost" data-a="metaai">${meta?.saved ? 'Rewrite with AI' : 'Write with AI'}</button></div>
+        <h4>Publishing</h4>${!conn ? '<p class="fine">Connect YouTube in <a href="#/autopost">Auto Post</a> to publish from here.</p>' : `
+        <div class="row"><label class="row" style="margin:0"><span>Visibility</span><select id="vis" style="width:auto">${['public', 'unlisted', 'private'].map((v) => `<option ${v === (ps.visibility || 'public') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        ${qaFailed ? '<label class="row" style="margin:0"><input type="checkbox" id="qaok" style="width:auto"> The quality check failed: I watched it and want it published anyway</label>' : ''}</div>
+        <p class="fine">${ps.publishOk ? `Publishing is allowed: ${it.state === 'cancelled' ? 'but the post is cancelled.' : 'BloxStash uploads it to your channel for this time.'}` : 'Publishing is not allowed for this post yet. It stays a calendar reminder until you allow it.'}</p>
+        <div class="row"><button type="button" class="small" data-a="allow">${ps.publishOk ? 'Save visibility' : 'Allow publishing at this time'}</button>${ps.publishOk ? '<button type="button" class="small ghost" data-a="withdraw">Stop publishing</button>' : ''}<button type="button" class="small ghost" data-a="pubnow">Publish now</button></div>`}`}
+      ${live ? '' : '<div class="row" style="margin-top:8px"><button type="button" class="small ghost" data-a="todraft">Return to draft</button></div>'}</div>`;
+    // on YouTube already: only YouTube Studio can change it, so the form offers no Save, Cancel or Delete
+    if (live) for (const btn of document.querySelectorAll('#sf > .row button')) if (btn.dataset.a !== 'closeform') btn.hidden = true;
+  }
   $('#zone').addEventListener('change', (e) => { SCHED.zone = e.target.value; localStorage.setItem('bx.zone', SCHED.zone); schedulePage(); });
   onClick = async (e) => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
     if (a === 'open') { e.stopPropagation(); return form(items.find((x) => x.id === b.dataset.id)); }
@@ -487,8 +515,15 @@ async function schedulePage() {
     if (a === 'nav') { const n = +b.dataset.v; SCHED.day = SCHED.view === 'month' ? (() => { const d = new Date(`${SCHED.day.slice(0, 7)}-15T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); })() : addDays(SCHED.day, n * (SCHED.view === 'week' ? 7 : 1)); return schedulePage(); }
     if (a === 'dayview') { SCHED.day = b.dataset.v; SCHED.view = 'day'; return schedulePage(); }
     if (a === 'add') return form();
-    if (a === 'closeform') { $('#sform').innerHTML = ''; return; }
+    if (a === 'closeform') { $('#sform').innerHTML = ''; OPEN = null; return; }
     try {
+      const it = OPEN, qaOverride = !!$('#qaok')?.checked, vis = $('#vis')?.value;
+      if (a === 'metasave') { await api(`/api/projects/${it.projectId}/post-meta/youtube`, 'PUT', { title: $('#mt').value, description: $('#md').value, hashtags: $('#mh').value }); toast('Text saved'); return postBox(it); }
+      if (a === 'metaai') { if ($('#mt').value && !confirm('Replace the text with a new AI version?')) return; b.disabled = true; b.textContent = 'Writing…'; await api(`/api/projects/${it.projectId}/post-meta/youtube/write`, 'POST'); return postBox(it); }
+      if (a === 'allow') { if (!it.post?.publishOk && !confirm(`Publish "${it.title}" on YouTube (${vis}) at ${full(it.at, z)}?`)) return; b.disabled = true; await api(`/api/schedule/${it.id}/publishing`, 'POST', { allow: true, visibility: vis, qaOverride }); toast('Publishing allowed'); return schedulePage(); }
+      if (a === 'withdraw') { await api(`/api/schedule/${it.id}/publishing`, 'POST', { allow: false, visibility: vis }); toast('Publishing stopped'); return schedulePage(); }
+      if (a === 'pubnow') { if (!confirm(`Publish "${it.title}" on YouTube now as ${vis}?`)) return; b.disabled = true; b.textContent = 'Uploading…'; const r = await api(`/api/schedule/${it.id}/publish-now`, 'POST', { visibility: vis, qaOverride }); toast(r.state === 'published' ? 'Uploaded to YouTube' : r.error || (PSTATE[r.state] || [r.state])[0]); return schedulePage(); }
+      if (a === 'todraft') { if (!confirm('Take this post off the calendar? The video stays in My Videos.')) return; await api(`/api/schedule/${it.id}/draft`, 'POST'); toast('Returned to draft'); return schedulePage(); }
       if (a === 'state') { await api(`/api/schedule/${b.dataset.id}`, 'PUT', { state: b.dataset.v }); return schedulePage(); }
       if (a === 'del') { if (!confirm('Delete this scheduled post?')) return; await api(`/api/schedule/${b.dataset.id}`, 'DELETE'); return schedulePage(); }
     } catch (er) { toast(er.message); } };
@@ -559,3 +594,192 @@ async function ownerPage() {
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 boot();
+
+// ------------------------------------------------------------------ Auto Post (connected accounts, approval modes, history)
+const MODE_HELP = {
+  A: 'Default. When a video is finished, BloxStash asks you first. Nothing goes on the calendar without your yes.',
+  B: 'Finished videos go on the calendar by themselves, at a free time from your rules below. Publishing each one still needs your yes.',
+  C: 'Finished videos that passed the quality check go on the calendar and are published at their time on accounts you connected. Videos that fail the check are never posted automatically.',
+};
+const ACTION = { asked: 'Asked you', approved: 'Manually approved', 'auto-added': 'Automatically approved under Auto Allow', 'kept-as-draft': 'Kept as draft', 'publishing-allowed': 'Publishing allowed', 'publishing-withdrawn': 'Publishing withdrawn', 'publish-now': 'Publish now', 'uploaded-scheduled': 'Uploaded; YouTube publishes it at its time', published: 'Published', 'publish-failed': 'Publishing failed', cancelled: 'Cancelled', restored: 'Restored', 'returned-to-draft': 'Returned to draft', 'mode-changed': 'Approval mode changed', 'no-free-slot': 'No free time slot' };
+const PSTATE = { calendar: ['On calendar · not publishing', ''], waiting: ['Publishing allowed · waiting', 'warn'], uploading: ['Uploading to YouTube', 'warn'], scheduled: ['Scheduled on YouTube', 'ok'], published: ['Published', 'ok'], failed: ['Publishing failed', 'bad'], paused: ['Paused: reconnect', 'bad'], held: ['Held: quality check failed', 'bad'], cancelled: ['Cancelled', 'bad'] };
+const pbadge = (s, post) => {
+  let [t, c] = PSTATE[s] || [s, ''];
+  if (s === 'published' && post) { if (/kept it private/.test(post.detail || '')) [t, c] = ['Uploaded, kept private by YouTube', 'warn']; else if (post.visibility && post.visibility !== 'public') t = `Uploaded (${post.visibility})`; }
+  return `<span class="badge ${c}">${esc(t)}</span>`;
+};
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const when = (iso, zone) => (iso ? new Date(iso).toLocaleString(undefined, { timeZone: zone || undefined, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const localInput = (iso, zone) => { const p = zparts(new Date(iso), zone); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; };
+
+async function autopostPage(sub, arg) {
+  let d; try { d = await api('/api/autopost'); } catch (e) { return shell('autopost', `<p class="callout bad">${esc(e.message)}</p>`); }
+  if (sub) history.replaceState(null, '', '#/autopost');
+  const yt = d.youtube, r = d.rules;
+  const flash = sub === 'connected' ? '<p class="callout ok">YouTube is connected. BloxStash checked it with YouTube.</p>' : sub === 'error' ? `<p class="callout bad">${esc(decodeURIComponent(arg || ''))}</p>` : '';
+  const perm = (ok, l) => `<span class="badge ${ok ? 'ok' : 'warn'}">${ok ? '✓' : '✗'} ${esc(l)}</span>`;
+  const ytBody = !d.googleReady ? '<p class="callout">Google is not switched on for this website yet. The owner adds GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel once (see docs/youtube-setup.md); then everyone can connect their own channel.</p>'
+    : yt ? `<div class="row acct-row">${yt.picture ? `<img class="acct-pic" src="${esc(yt.picture)}" alt="">` : ''}<div><b>${esc(yt.name)}</b><small class="fine"> ${esc(yt.googleEmail || '')}</small><br><small class="fine">Connected ${esc(when(yt.connectedAt))}${yt.syncedAt ? ` · last checked ${esc(when(yt.syncedAt))}` : ''} · connected by you</small></div><span class="spacer"></span><span class="badge ${yt.status === 'connected' ? 'ok' : 'bad'}">${yt.status === 'connected' ? 'Connected' : 'Needs reconnecting'}</span></div>
+      <div class="row" style="margin-top:8px">${perm(yt.permissions.upload, 'Upload videos')}${perm(yt.permissions.channel, 'See channel')}${perm(yt.permissions.analytics, 'Analytics')}${perm(yt.permissions.revenue, 'Revenue')}</div>
+      ${yt.error ? `<p class="callout bad">${esc(yt.error)}</p>` : ''}
+      <div class="row" style="margin-top:10px"><button class="small ghost" data-a="test">Test connection</button><a class="btn small ghost" href="/auth/youtube/start${yt.permissions.revenue ? '?revenue=1' : ''}">Reconnect</a><a class="btn small ghost" href="/auth/youtube/start?revenue=1">Refresh permissions (with revenue)</a><button class="small danger" data-a="disconnect">Disconnect</button></div><p class="fine" id="testres"></p>`
+      : `<p class="fine">Connect the channel BloxStash may post to. Google's screen lists exactly what is allowed: upload videos, see the channel, read analytics (and revenue if you tick it below). BloxStash never sees your password and never gets full control of your account.</p>
+      <label class="row"><input type="checkbox" id="rev" style="width:auto"> Also read revenue (only works for monetised channels)</label><div class="row" style="margin-top:8px"><button data-a="connect">Connect YouTube</button></div>`;
+  const accounts = `<div class="card"><span class="eyebrow">Connected accounts</span>
+    <div class="acct"><h3>YouTube</h3>${ytBody}</div>
+    ${['instagram', 'tiktok'].map((k) => `<div class="acct"><h3>${esc(d.platforms[k])} <span class="badge warn">Not available yet</span></h3><p class="fine">${esc(d.platformStatus[k])}</p></div>`).join('')}</div>`;
+  const offer = (o) => `<div class="callout offer" data-id="${o.id}"><div class="row" style="align-items:flex-start;flex-wrap:nowrap">${o.thumb ? `<img class="offer-thumb" src="${esc(o.thumb)}" alt="">` : '<span class="offer-thumb ph">🎬</span>'}
+      <div style="flex:1"><b>Would you like to add this video to your publishing calendar?</b><h4 style="margin:6px 0">${esc(o.title)}</h4>
+      <dl class="props"><dt>Platforms</dt><dd>${esc(o.platforms.map((p) => d.platforms[p]).join(', '))}</dd><dt>Suggested</dt><dd>${o.suggestedAt ? esc(when(o.suggestedAt, o.zone)) + ` (${esc(o.zone)})` : 'no free time in your rules: pick one'}</dd>
+      <dt>Caption</dt><dd>${o.meta.youtube ? `${esc(o.meta.youtube.title)} · ${esc((o.meta.youtube.hashtags || []).join(' '))}` : 'written with AI from the story when it is published (you can edit it on the Schedule page first)'}</dd><dt>Account</dt><dd>${o.account ? `YouTube: ${esc(o.account)}` : 'YouTube not connected'}</dd>
+      ${o.qa && o.qa.passed === false ? '<dt>Quality</dt><dd><span class="badge bad">quality check failed</span></dd>' : ''}</dl>
+      <div class="offer-edit" hidden><div class="form-3"><label><span>Date and time (${esc(o.zone)})</span><input type="datetime-local" name="at" value="${o.suggestedAt ? localInput(o.suggestedAt, o.zone) : ''}"></label>
+        <label><span>Platforms</span>${Object.entries(d.platforms).map(([k, l]) => `<span class="row"><input type="checkbox" name="pf" value="${k}" style="width:auto" ${o.platforms.includes(k) ? 'checked' : ''}> ${esc(l)}</span>`).join('')}</label>
+        <label><span>YouTube visibility</span><select name="vis">${['public', 'unlisted', 'private'].map((v) => `<option ${v === r.visibility ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+        <label class="row"><input type="checkbox" name="publish" style="width:auto" ${yt?.status === 'connected' ? '' : 'disabled'}> Also publish it on YouTube at that time ${yt?.status === 'connected' ? '' : '(connect YouTube first)'}</label></div>
+      <div class="row"><button class="small" data-a="offer-add">Yes, add to calendar</button><button class="small ghost" data-a="offer-draft">No, keep as draft</button><button class="small ghost" data-a="offer-edit">Edit schedule</button></div></div></div></div>`;
+  const offers = `<div class="card"><span class="eyebrow">Waiting for your answer</span>${d.offers.length ? d.offers.map(offer).join('') : `<p class="fine">Nothing waiting. ${r.mode === 'A' ? 'When the render PC finishes a video, it shows up here first.' : 'Auto Allow is on: finished videos go straight to the calendar.'}</p>`}</div>`;
+  const mode = `<div class="card"><span class="eyebrow">Calendar approval</span>
+    ${Object.entries(d.modes).map(([k, l]) => `<label class="mode-opt ${r.mode === k ? 'on' : ''}"><input type="radio" name="mode" value="${k}" ${r.mode === k ? 'checked' : ''} style="width:auto"><div><b>${k}. ${esc(l)}${k === 'A' ? ' <span class="badge ok">Default</span>' : ''}</b><small>${esc(MODE_HELP[k])}</small></div></label>`).join('')}
+    ${r.mode !== 'A' ? '<div class="row"><button class="danger small" data-a="off">Turn Auto Allow off now</button></div>' : ''}
+    <h3 style="margin-top:16px">Posting rules</h3><p class="fine">Used for suggested times and by Auto Allow. Connecting an account never means permission to publish everything: publishing needs mode C or your yes per post.</p>
+    <form id="rules"><div class="form-3">
+      <label><span>Platforms</span>${Object.entries(d.platforms).map(([k, l]) => `<span class="row"><input type="checkbox" name="platforms" value="${k}" style="width:auto" ${r.platforms.includes(k) ? 'checked' : ''}> ${esc(l)}</span>`).join('')}</label>
+      <label><span>Posting days</span><span class="row">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<span class="row" style="gap:3px"><input type="checkbox" name="days" value="${i}" style="width:auto" ${r.days.includes(i) ? 'checked' : ''}>${WD[i]}</span>`).join('')}</span></label>
+      <label><span>Posting times (24h, comma between)</span><input name="times" value="${esc(r.times.join(', '))}"></label>
+      <label><span>Maximum posts per day (per platform)</span><input name="maxPerDay" type="number" min="1" max="10" value="${r.maxPerDay}"></label>
+      <label><span>Minimum minutes between posts</span><input name="spacingMin" type="number" min="0" max="1440" value="${r.spacingMin}"></label>
+      <label><span>Time zone</span><select name="zone">${[...new Set([r.zone, ...ZONES])].map((x) => `<option ${x === r.zone ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label><span>Start date (optional)</span><input type="date" name="startDate" value="${esc(r.startDate)}"></label><label><span>End date (optional)</span><input type="date" name="endDate" value="${esc(r.endDate)}"></label>
+      <label><span>YouTube visibility for automatic posts</span><select name="visibility">${['public', 'unlisted', 'private'].map((v) => `<option ${v === r.visibility ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    </div><div class="row"><button>Save rules</button></div></form></div>`;
+  const hist = `<div class="card"><span class="eyebrow">Approval history</span>${d.history.length ? `<div class="table-wrap"><table><tr><th>When</th><th>Video</th><th>Platform</th><th>Scheduled for</th><th>Mode</th><th>What happened</th><th>Publishing</th><th>By</th></tr>
+    ${d.history.map((h) => `<tr><td>${esc(when(h.at))}</td><td>${h.projectId ? `<a href="#/p/${esc(h.projectId)}">${esc(h.title || h.projectId)}</a>` : '—'}${h.videoKey ? `<br><small class="fine">${esc(h.videoKey.split('@')[1] || '')}</small>` : ''}</td><td>${esc((h.platform || '').split(',').map((p) => d.platforms[p] || p).join(', ') || '—')}</td><td>${esc(when(h.scheduledAt))}</td><td>${esc(h.mode)}</td><td>${esc(ACTION[h.action] || h.action)}${h.note ? `<br><small class="fine">${esc(h.note)}</small>` : ''}</td><td>${h.publishOk ? 'allowed' : '—'}</td><td>${h.byYou ? 'you' : 'automation'}${h.jobId ? `<br><small class="fine">job ${esc(h.jobId.slice(0, 8))}</small>` : ''}</td></tr>`).join('')}</table></div>` : '<p class="fine">No decisions yet.</p>'}</div>`;
+  shell('autopost', `${flash}${d.notices.map((n) => `<p class="callout ${n.level === 'bad' ? 'bad' : ''}">${esc(n.text)}</p>`).join('')}<div class="owner-grid">${accounts}${offers}</div><div class="owner-grid">${mode}${hist}</div>
+    <p class="fine">Publishing uses the official YouTube Data API. A post with a future time is uploaded early as private and YouTube itself makes it public at that time, so it does not depend on this page or on the render PC being on. ${d.agent.online ? 'The render PC is online and checks for due posts every minute.' : 'The render PC is offline: posts waiting for permission or for their video are handled when it is back (or once a day by the website).'}</p>`);
+  const rulesBody = () => { const f = new FormData($('#rules')); return { platforms: f.getAll('platforms'), days: f.getAll('days').map(Number), times: String(f.get('times')).split(/[,\s]+/).filter(Boolean), maxPerDay: f.get('maxPerDay'), spacingMin: f.get('spacingMin'), zone: f.get('zone'), startDate: f.get('startDate'), endDate: f.get('endDate'), visibility: f.get('visibility') }; };
+  $('#rules').addEventListener('submit', async (e) => { e.preventDefault(); try { await api('/api/autopost/rules', 'PUT', rulesBody()); toast('Rules saved'); autopostPage(); } catch (er) { toast(er.message); } });
+  onChange = async (e) => {
+    if (e.target.name !== 'mode') return;
+    const m = e.target.value;
+    if (m !== 'A' && !confirm(m === 'B' ? 'Turn on Auto Allow?\n\nFinished videos will be added to your calendar without asking you each time. Publishing still needs your yes per post.' : 'Turn on Auto Allow + approved publishing?\n\nFinished videos that pass the quality check will be put on your calendar AND published at their time on the accounts you connected, without asking you each time.')) { e.target.checked = false; $(`input[name=mode][value=${r.mode}]`).checked = true; return; }
+    try { await api('/api/autopost/rules', 'PUT', { ...rulesBody(), mode: m, confirm: true }); toast(m === 'A' ? 'Manual approval is on' : 'Auto Allow is on'); autopostPage(); } catch (er) { toast(er.message); autopostPage(); }
+  };
+  onClick = async (e) => {
+    const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, card = b.closest('.offer');
+    try {
+      if (a === 'connect') { location.href = `/auth/youtube/start${$('#rev')?.checked ? '?revenue=1' : ''}`; return; }
+      if (a === 'test') { b.disabled = true; const t = await api('/api/autopost/youtube/test', 'POST'); $('#testres').textContent = `Works: ${t.channel}, ${t.subscribers == null ? 'subscriber count hidden by the channel' : `${t.subscribers} subscribers`} (${t.ms} ms).`; b.disabled = false; return; }
+      if (a === 'disconnect') { if (!confirm('Disconnect YouTube? BloxStash removes its access at Google too. Posts waiting to publish are paused.')) return; await api('/api/autopost/youtube', 'DELETE'); toast('Disconnected'); return autopostPage(); }
+      if (a === 'off') { await api('/api/autopost/rules', 'PUT', { ...rulesBody(), mode: 'A' }); toast('Auto Allow is off'); return autopostPage(); }
+      if (a === 'offer-edit') { card.querySelector('.offer-edit').hidden = false; return; }
+      if (a === 'offer-draft') { await api(`/api/autopost/offers/${card.dataset.id}`, 'POST', { action: 'draft' }); toast('Kept as draft'); return autopostPage(); }
+      if (a === 'offer-add') {
+        const ed = card.querySelector('.offer-edit'), o = d.offers.find((x) => x.id === card.dataset.id), body = { action: 'add', zone: o.zone };
+        if (!ed.hidden) { const at = ed.querySelector('[name=at]').value; if (at) body.at = zonedToUtc(at, o.zone).toISOString(); body.platforms = [...ed.querySelectorAll('[name=pf]:checked')].map((x) => x.value); body.publish = ed.querySelector('[name=publish]').checked; body.visibility = ed.querySelector('[name=vis]').value; }
+        if (body.publish && !confirm(`Publish "${o.title}" on YouTube (${body.visibility}) at that time?`)) return;
+        b.disabled = true; await api(`/api/autopost/offers/${card.dataset.id}`, 'POST', body); toast('Added to your calendar'); return autopostPage();
+      }
+    } catch (er) { b.disabled = false; toast(er.message); }
+  };
+}
+
+// ------------------------------------------------------------------ Analytics (real API numbers only)
+let ANA = { period: '28d', from: '', to: '', platform: 'all', sort: 'views' };
+const NA = 'Not available through the connected platform API.';
+const n0 = (v) => (v == null || Number.isNaN(v) ? null : Number(v));
+const fmtN = (v) => (n0(v) == null ? NA : Number(v).toLocaleString());
+const money = (v, c = 'USD') => (n0(v) == null ? NA : Number(v).toLocaleString(undefined, { style: 'currency', currency: c, maximumFractionDigits: 2 }));
+/** a small line chart of real values (no smoothing, no made-up points) */
+function lineChart(points, { label = '', fmt = (v) => v } = {}) {
+  if (!points.length) return '<p class="fine">No data points for this period.</p>';
+  const W = 640, H = 150, P = 28, vals = points.map((p) => p.v), lo = Math.min(0, ...vals), hi = Math.max(...vals, lo + 1);
+  const x = (i) => P + (points.length === 1 ? (W - 2 * P) / 2 : (i * (W - 2 * P)) / (points.length - 1)), y = (v) => H - P - ((v - lo) * (H - 2 * P)) / (hi - lo);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}"><line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" class="axis"/>
+    <polyline points="${points.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ')}" class="line"/>${points.length <= 60 ? points.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="2.5" class="dot"><title>${esc(p.t)}: ${esc(fmt(p.v))}</title></circle>`).join('') : ''}
+    <text x="${P}" y="14" class="lbl">${esc(fmt(hi))}</text><text x="${P}" y="${H - 8}" class="lbl">${esc(points[0].t)}</text><text x="${W - P}" y="${H - 8}" class="lbl" text-anchor="end">${esc(points.at(-1).t)}</text></svg>`;
+}
+async function analyticsPage(sub, vid) {
+  if (sub === 'video' && vid) return analyticsVideo(vid);
+  const q = new URLSearchParams({ period: ANA.period, ...(ANA.period === 'custom' ? { from: ANA.from, to: ANA.to } : {}) });
+  shell('analytics', '<div class="card"><p class="fine">Asking YouTube for your numbers…</p></div>');
+  let d; try { d = await api(`/api/analytics?${q}${ANA.refresh ? '&refresh=1' : ''}`); } catch (e) { ANA.refresh = false; return shell('analytics', `${anaHead()}<p class="callout bad">${esc(e.message)}</p>`), anaWire(); }
+  ANA.refresh = false;
+  const y = d.youtube, showYT = ANA.platform === 'all' || ANA.platform === 'youtube';
+  const others = ['instagram', 'tiktok'].filter((k) => ANA.platform === 'all' || ANA.platform === k).map((k) => `<p class="callout"><b>${k === 'tiktok' ? 'TikTok' : 'Instagram'}:</b> not connected. ${esc(d.platforms[k].note)}</p>`).join('');
+  if (!showYT || !y) return shell('analytics', `${anaHead()}${showYT ? `<p class="callout">${d.platforms.youtube.account ? 'YouTube needs reconnecting in Auto Post before BloxStash can read its numbers.' : 'Connect your YouTube channel in <a href="#/autopost">Auto Post</a> to see its real views, subscribers and (for monetised channels) revenue.'}</p>` : ''}${others}${revenueBlock(d, null)}`), anaWire(d);
+  const t = y.totals?.available ? y.totals : null, net = t ? Number(t.subscribersGained || 0) - Number(t.subscribersLost || 0) : null;
+  const tile = (v, l, s = '') => `<div class="card stat"><b>${v}</b><span>${esc(l)}</span>${s ? `<small>${s}</small>` : ''}</div>`;
+  const rows = y.videos?.available ? [...y.videos.rows] : [];
+  const eng = (r) => (r.views ? (Number(r.likes || 0) + Number(r.comments || 0) + Number(r.shares || 0)) / r.views : 0);
+  const sorts = { views: (a, b) => b.views - a.views, 'views-low': (a, b) => a.views - b.views, likes: (a, b) => b.likes - a.likes, engagement: (a, b) => eng(b) - eng(a), revenue: (a, b) => (b.estimatedRevenue ?? -1) - (a.estimatedRevenue ?? -1), 'revenue-low': (a, b) => (a.estimatedRevenue ?? Infinity) - (b.estimatedRevenue ?? Infinity), newest: (a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)), oldest: (a, b) => String(a.publishedAt).localeCompare(String(b.publishedAt)) };
+  rows.sort(sorts[ANA.sort] || sorts.views);
+  const top = y.videos?.available ? [...y.videos.rows].sort(sorts.views)[0] : null;
+  const ch = y.channel || {};
+  const subsHist = d.subscribers.filter((s) => s.subscribers != null);
+  shell('analytics', `${anaHead()}
+    <p class="fine">YouTube · ${esc(y.start)} to ${esc(y.end)} · fetched ${esc(when(y.cachedAt || y.fetchedAt))}${y.cachedAt ? ' (saved copy, under 30 minutes old)' : ''} · source: ${esc(y.source)}. YouTube Analytics is usually 2-3 days behind.</p>
+    ${y.totals?.available === false ? `<p class="callout bad">${esc(y.totals.reason)}</p>` : ''}
+    <div class="stats">${tile(t ? fmtN(t.views) : NA, 'Views')}${tile(t ? fmtN(t.likes) : NA, 'Likes')}${tile(t ? fmtN(t.comments) : NA, 'Comments')}${tile(t ? fmtN(t.shares) : NA, 'Shares')}
+      ${tile(t ? `${net >= 0 ? '+' : ''}${net.toLocaleString()}` : NA, 'Subscribers (net)', t ? `+${fmtN(t.subscribersGained)} gained · −${fmtN(t.subscribersLost)} lost` : '')}${tile(t ? `${(Number(t.estimatedMinutesWatched || 0) / 60).toFixed(1)} h` : NA, 'Watch time')}
+      ${tile(y.revenue?.available ? money(y.revenue.total, y.currency) : 'Not available', 'Estimated revenue (YouTube)', y.revenue?.available ? 'reported by YouTube' : esc(y.revenue?.reason || ''))}
+      ${tile(fmtN(ch.videos), 'Videos on the channel', 'all time')}${tile(ch.subscribers == null ? 'Hidden' : fmtN(ch.subscribers), 'Subscribers now', ch.subscribers == null ? 'the channel hides its count' : 'all time')}</div>
+    ${top ? `<p class="fine">Top video in this period: <a href="#/analytics/video/${esc(top.video)}">${esc(top.title || top.video)}</a> (${fmtN(top.views)} views)</p>` : ''}
+    <div class="owner-grid"><div class="card"><span class="eyebrow">Views per day</span>${y.daily?.available ? lineChart(y.daily.rows.map((r) => ({ t: r.day, v: Number(r.views) })), { label: 'Views per day', fmt: (v) => v.toLocaleString() }) : `<p class="fine">${esc(y.daily?.reason || NA)}</p>`}
+      <span class="eyebrow">Subscribers gained minus lost per day</span>${y.daily?.available ? lineChart(y.daily.rows.map((r) => ({ t: r.day, v: Number(r.subscribersGained) - Number(r.subscribersLost) })), { label: 'Net subscribers per day' }) : ''}</div>
+      <div class="card"><span class="eyebrow">Subscriber count recorded by BloxStash</span>${subsHist.length ? `${lineChart(subsHist.map((s) => ({ t: s.at.slice(0, 10), v: s.subscribers })), { label: 'Subscribers', fmt: (v) => v.toLocaleString() })}<p class="fine">Recorded each time BloxStash synced with YouTube, starting ${esc(when(subsHist[0].at))}. Older history is not available here: YouTube's API only gives the current count.</p>` : '<p class="fine">No snapshots yet. Each sync saves one.</p>'}</div></div>
+    <div class="card"><div class="row"><span class="eyebrow">Videos in this period</span><span class="spacer"></span><select id="sort" style="width:auto">${[['views', 'Highest views'], ['views-low', 'Lowest views'], ['likes', 'Highest likes'], ['engagement', 'Highest engagement'], ['revenue', 'Highest revenue'], ['revenue-low', 'Lowest revenue'], ['newest', 'Newest'], ['oldest', 'Oldest']].map(([k, l]) => `<option value="${k}" ${ANA.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      ${y.videos?.available ? (rows.length ? `<div class="table-wrap"><table class="vtable"><tr><th></th><th>Video</th><th>Published</th><th>Views</th><th>Likes</th><th>Comments</th><th>Shares</th><th>Subs gained</th><th>Revenue</th></tr>${rows.map((r) => `<tr data-a="video" data-id="${esc(r.video)}"><td>${r.thumb ? `<img src="${esc(r.thumb)}" alt="" class="vt">` : ''}</td><td><b>${esc(r.title || r.video)}</b>${r.bloxstash ? ' <span class="badge ok">BloxStash</span>' : ''}<br><small class="fine">YouTube</small></td><td>${esc(r.publishedAt ? new Date(r.publishedAt).toLocaleDateString() : '—')}</td><td>${fmtN(r.views)}</td><td>${fmtN(r.likes)}</td><td>${fmtN(r.comments)}</td><td>${fmtN(r.shares)}</td><td>${fmtN(r.subscribersGained)}</td><td>${r.estimatedRevenue == null ? '<small class="fine">n/a</small>' : money(r.estimatedRevenue, y.currency)}</td></tr>`).join('')}</table></div><p class="fine">Up to 200 videos with views in this period, from YouTube Analytics.</p>` : '<p class="fine">No video had views in this period.</p>') : `<p class="fine">${esc(y.videos?.reason || NA)}</p>`}</div>
+    ${others}${revenueBlock(d, y)}`);
+  anaWire(d);
+}
+function anaHead() {
+  return `<div class="card row sched-head"><div class="seg">${[['7d', '7 days'], ['28d', '28 days'], ['30d', '30 days'], ['90d', '90 days'], ['all', 'All time'], ['custom', 'Custom']].map(([k, l]) => `<button class="${ANA.period === k ? 'on' : ''}" data-a="period" data-v="${k}">${l}</button>`).join('')}</div>
+    ${ANA.period === 'custom' ? `<input type="date" id="from" value="${esc(ANA.from)}" style="width:auto"><input type="date" id="to" value="${esc(ANA.to)}" style="width:auto"><button class="small ghost" data-a="apply">Show</button>` : ''}
+    <span class="spacer"></span><select id="plat" style="width:auto">${[['all', 'All platforms'], ['youtube', 'YouTube'], ['instagram', 'Instagram'], ['tiktok', 'TikTok']].map(([k, l]) => `<option value="${k}" ${ANA.platform === k ? 'selected' : ''}>${l}</option>`).join('')}</select><button class="small" data-a="refresh">Sync now</button></div>`;
+}
+function revenueBlock(d, y) {
+  const cur = y?.currency || 'USD', ver = y?.revenue?.available ? y.revenue : null, views = y?.totals?.available ? Number(y.totals.views || 0) : null;
+  const manual = d.manual || [], byCur = {}; for (const m of manual) byCur[m.currency] = (byCur[m.currency] || 0) + m.amount;
+  const rpm = d.rpm, est = rpm && views != null ? (views / 1000) * rpm.youtube : null;
+  const topEarn = ver && ver.byVideo.length ? ver.byVideo[0] : null, topTitle = topEarn && (y.videos?.rows || []).find((r) => r.video === topEarn.video)?.title;
+  return `<div class="card"><span class="eyebrow">Revenue</span><div class="stats">
+    <div class="card stat"><b>${ver ? money(ver.total, cur) : 'Not available'}</b><span>Verified: from YouTube's API</span><small>${ver ? 'YouTube calls this estimated revenue until it is final in AdSense' : esc(y?.revenue?.reason || 'Connect YouTube with revenue to see it.')}</small></div>
+    <div class="card stat"><b>${Object.keys(byCur).length ? Object.entries(byCur).map(([c, v]) => money(v, c)).join(' + ') : '—'}</b><span>Reported by you (not API-verified)</span><small>${manual.length} entr${manual.length === 1 ? 'y' : 'ies'}, all time</small></div>
+    <div class="card stat"><b>${est == null ? '—' : money(est, rpm.currency)}</b><span>ESTIMATED REVENUE: NOT ACTUAL PLATFORM REVENUE</span><small>${rpm ? `your RPM ${money(rpm.youtube, rpm.currency)} × YouTube views in this period` : 'set an RPM below to see an estimate'}</small></div></div>
+    ${ver ? `<p class="fine">By platform: YouTube ${money(ver.total, cur)} (verified). Instagram and TikTok: ${NA}${topEarn ? ` · Top earning video: <a href="#/analytics/video/${esc(topEarn.video)}">${esc(topTitle || topEarn.video)}</a> ${money(topEarn.estimatedRevenue, cur)}` : ''}</p>${lineChart(ver.daily.map((r) => ({ t: r.day, v: Number(r.estimatedRevenue) })), { label: 'Revenue per day', fmt: (v) => money(v, cur) })}` : ''}
+    <div class="owner-grid"><form id="manual" class="card"><h4>Add revenue you were paid (shown as user-provided)</h4><div class="form-3"><label><span>Platform</span><select name="platform"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="instagram">Instagram</option></select></label><label><span>Amount</span><input name="amount" type="number" step="0.01" min="0" required></label><label><span>Currency</span><input name="currency" value="USD" maxlength="3" required></label><label><span>From</span><input type="date" name="periodStart"></label><label><span>To</span><input type="date" name="periodEnd"></label><label><span>Note</span><input name="note" maxlength="300"></label></div><button class="small">Add</button>
+      ${manual.length ? `<table>${manual.map((m) => `<tr><td>${esc(m.platform)}</td><td>${money(m.amount, m.currency)}</td><td>${esc(m.periodStart || '')}${m.periodEnd ? ` to ${esc(m.periodEnd)}` : ''}</td><td>${esc(m.note || '')}</td><td><button type="button" class="ghost small" data-a="delrev" data-id="${m.id}">Delete</button></td></tr>`).join('')}</table>` : ''}</form>
+    <form id="rpm" class="card"><h4>RPM for an estimate (optional)</h4><p class="fine">Money per 1,000 views that you expect. Only used for the clearly labelled estimate, never mixed with real revenue.</p><div class="form-3"><label><span>YouTube RPM</span><input name="youtube" type="number" step="0.01" min="0" value="${rpm ? rpm.youtube : ''}"></label><label><span>Currency</span><input name="currency" maxlength="3" value="${esc(rpm?.currency || 'USD')}"></label></div><div class="row"><button class="small">Save RPM</button>${rpm ? '<button type="button" class="ghost small" data-a="clearrpm">Remove</button>' : ''}</div></form></div></div>`;
+}
+function anaWire() {
+  $('#plat')?.addEventListener('change', (e) => { ANA.platform = e.target.value; analyticsPage(); });
+  $('#sort')?.addEventListener('change', (e) => { ANA.sort = e.target.value; analyticsPage(); });
+  $('#manual')?.addEventListener('submit', async (e) => { e.preventDefault(); try { await api('/api/revenue/manual', 'POST', Object.fromEntries(new FormData(e.target))); toast('Added'); analyticsPage(); } catch (er) { toast(er.message); } });
+  $('#rpm')?.addEventListener('submit', async (e) => { e.preventDefault(); try { await api('/api/revenue/rpm', 'PUT', Object.fromEntries(new FormData(e.target))); toast('RPM saved'); analyticsPage(); } catch (er) { toast(er.message); } });
+  onClick = async (e) => {
+    const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
+    if (a === 'period') { ANA.period = b.dataset.v; if (ANA.period !== 'custom') return analyticsPage(); return shell('analytics', anaHead()), anaWire(); }
+    if (a === 'apply') { ANA.from = $('#from').value; ANA.to = $('#to').value; return analyticsPage(); }
+    if (a === 'refresh') { ANA.refresh = true; return analyticsPage(); }
+    if (a === 'video') { location.hash = `#/analytics/video/${b.dataset.id}`; return; }
+    try {
+      if (a === 'delrev') { if (!confirm('Delete this revenue entry?')) return; await api(`/api/revenue/manual/${b.dataset.id}`, 'DELETE'); return analyticsPage(); }
+      if (a === 'clearrpm') { await api('/api/revenue/rpm', 'PUT', { youtube: null }); return analyticsPage(); }
+    } catch (er) { toast(er.message); }
+  };
+}
+async function analyticsVideo(vid) {
+  shell('analytics', '<div class="card"><p class="fine">Asking YouTube…</p></div>');
+  const q = new URLSearchParams({ period: ANA.period === 'custom' ? '28d' : ANA.period });
+  let v; try { v = await api(`/api/analytics/video/${encodeURIComponent(vid)}?${q}`); } catch (e) { return shell('analytics', `<p class="callout bad">${esc(e.message)}</p><a class="btn ghost" href="#/analytics">Back</a>`); }
+  const sum = (k) => (v.daily.available ? v.daily.rows.reduce((s, r) => s + Number(r[k] || 0), 0) : null);
+  const rev = v.revenue.available ? v.revenue.rows.reduce((s, r) => s + Number(r.estimatedRevenue || 0), 0) : null;
+  shell('analytics', `<div class="row"><a class="btn ghost small" href="#/analytics">← Analytics</a>${v.projectId ? `<a class="btn ghost small" href="#/p/${esc(v.projectId)}">Open the BloxStash project</a>` : ''}<a class="btn ghost small" href="${esc(v.url)}" target="_blank" rel="noopener">Open on YouTube</a></div>
+    <div class="owner-grid"><div class="card">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" style="width:100%;border-radius:12px">` : ''}<h2>${esc(v.title)}</h2>
+      <dl class="props"><dt>Published</dt><dd>${esc(when(v.publishedAt))} (${esc(v.privacy)})</dd><dt>Account</dt><dd>${esc(v.account)}</dd><dt>Reporting</dt><dd>${esc(v.start)} to ${esc(v.end)} (daily numbers)</dd><dt>Fresh as of</dt><dd>${esc(when(v.fetchedAt))}</dd><dt>Source</dt><dd>${esc(v.source)}</dd><dt>Currency</dt><dd>${esc(v.currency)}</dd></dl></div>
+    <div class="card"><div class="stats"><div class="card stat"><b>${fmtN(v.lifetime.views)}</b><span>Total views</span><small>all time</small></div><div class="card stat"><b>${fmtN(v.lifetime.likes)}</b><span>Total likes</span><small>all time</small></div><div class="card stat"><b>${fmtN(v.lifetime.comments)}</b><span>Comments</span><small>all time</small></div>
+      <div class="card stat"><b>${v.daily.available ? fmtN(sum('subscribersGained')) : NA}</b><span>Subscribers gained</span><small>in the period</small></div><div class="card stat"><b>${rev == null ? 'Not available' : money(rev, v.currency)}</b><span>Estimated revenue (YouTube)</span><small>${rev == null ? esc(v.revenue.reason) : 'in the period, reported by YouTube'}</small></div></div>
+      <span class="eyebrow">Views per day</span>${v.daily.available ? lineChart(v.daily.rows.map((r) => ({ t: r.day, v: Number(r.views) })), { label: 'Views per day', fmt: (x) => x.toLocaleString() }) : `<p class="fine">${esc(v.daily.reason)}</p>`}
+      ${v.snapshots.length > 1 ? `<span class="eyebrow">Total views recorded by BloxStash</span>${lineChart(v.snapshots.map((s) => ({ t: s.at.slice(0, 10), v: s.views })), { label: 'Total views' })}` : ''}</div></div>`);
+}

@@ -3,6 +3,29 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.5.0 - 2026-12-10
+- Auto Post (YouTube): each member connects their own channel with Google (upload, channel, analytics, optional
+  revenue permissions); tokens encrypted on the server, never in the browser; Test connection, Reconnect, Refresh
+  permissions, Disconnect (also removes the access at Google). Expired or removed permission pauses that member's
+  YouTube posts and shows a notice; reconnecting resumes them.
+- Calendar approval: A manual (default: a finished video asks first), B Auto Allow (calendar entries made from your
+  posting rules; publishing still needs a yes), C Auto Allow + approved publishing (only videos that passed the quality
+  check). B and C need a confirmation and turn off at once. Posting rules: platforms, days, times, maximum per day,
+  minimum spacing, time zone, start and end dates, visibility. Full approval history (manual or automatic, mode,
+  publishing permission, job).
+- Publishing with the official YouTube Data API: future posts are uploaded early as private with a publish time
+  (YouTube publishes them on time), Publish now, thumbnail, visibility; no duplicates; an interrupted upload is never
+  re-uploaded on its own; uploads that YouTube keeps private (unverified API project) are labelled as such.
+- Post text per platform: AI writes the YouTube title, description and hashtags from the story; edits are kept.
+- Schedule: Agenda view, approval and publishing state on every entry, Allow publishing, Publish now, Return to draft,
+  View video, links to YouTube and YouTube Studio.
+- Analytics: views, likes, comments, shares, watch time, subscribers gained and lost, revenue (YouTube Partner
+  channels) for 7/28/30/90 days, all time or custom dates; per-video table with 8 sort orders and a detail page;
+  subscriber snapshots recorded by BloxStash; anything the API does not return is shown as not available.
+- Revenue: verified (YouTube API), reported by you, and an RPM estimate labelled as not actual revenue, kept apart.
+- The render PC checks for due posts every minute; Vercel Cron runs the same check once a day as a backstop.
+- Setup: docs/youtube-setup.md.
+
 ## v1.4.0 - 2026-12-09
 - Radar: Roleplay and Survival stories added (9 types); 12 orders (most/least popular, most/fewest views, most/fewest
   likes, most comments, highest engagement, trending, newest, oldest, recently growing) with a note when an order is
