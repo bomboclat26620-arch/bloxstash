@@ -8,6 +8,7 @@ export async function openDb({ url = process.env.DATABASE_URL, file, max = 4 } =
   if (url) {
     const { default: pg } = await import('pg');
     const pool = new pg.Pool({ connectionString: url, max, idleTimeoutMillis: 10000, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
+    pool.on('error', (e) => console.error('database connection dropped:', e.code || e.message)); // an idle connection closing must not crash the server
     const q = async (sql, params = []) => (await pool.query(sql, params)).rows;
     return { kind: 'postgres', q, one: async (s, p) => (await q(s, p))[0] || null, exec: (s) => pool.query(s), close: () => pool.end() };
   }

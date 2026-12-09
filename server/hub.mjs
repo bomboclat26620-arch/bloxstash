@@ -44,16 +44,38 @@ const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
 let db, auth, store;
-// on Vercel nothing runs until every setting exists (a missing one is reported by /healthz and every API call)
-export const ready = MISSING.length ? Promise.resolve(false) : (async () => {
-  db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 1 : 4 });
-  await migrate(db);
+// Start-up runs on the first request and is retried on the next one if it failed (e.g. a wrong DATABASE_URL), so a
+// failure is answered with its cause instead of crashing the function. Secrets are removed from the message.
+const redact = (m) => { let t = String(m || ''); for (const k of ['DATABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'APP_ENCRYPTION_KEY', 'AGENT_TOKEN', 'OWNER_SETUP_CODE']) if (process.env[k]) t = t.split(process.env[k]).join(`<${k}>`); return t.replace(/postgres(ql)?:\/\/[^\s'"]+/gi, '<DATABASE_URL>').replace(/sb_secret_[\w-]+/g, '<secret>').slice(0, 400); };
+function bootHelp(e) {
+  const m = `${e.code || ''} ${e.message || ''}`;
+  const step = e.bootStep || 'start';
+  let hint = 'Check the 3 settings in Vercel > Settings > Environment Variables, then Redeploy.';
+  if (step === 'database') {
+    if (/ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|getaddrinfo/i.test(m)) hint = 'DATABASE_URL: the database host cannot be reached. Use the Supabase "Transaction pooler" string (host ...pooler.supabase.com, port 6543), not the "Direct connection" one.';
+    else if (/password authentication|28P01/i.test(m)) hint = 'DATABASE_URL: wrong database password. Replace [YOUR-PASSWORD] (including the brackets) with the password you chose for the Supabase project.';
+    else if (/Tenant or user not found|XX000/i.test(m)) hint = 'DATABASE_URL: the user name or host does not match your project. Copy the Transaction pooler string again from Supabase > Connect.';
+    else if (/invalid|URL|Invalid/i.test(m)) hint = 'DATABASE_URL is not a valid connection string. It must start with postgresql:// (and a password with @ # / ? must be typed URL-encoded, or changed in Supabase to letters and digits).';
+  }
+  return { step, cause: redact(m.trim()), hint };
+}
+let booting = null, bootFailure = null;
+export function ready() {
+  if (MISSING.length) return Promise.resolve(false);
+  booting ||= boot().then(() => { bootFailure = null; return true; }, (e) => { bootFailure = bootHelp(e); console.error('BloxStash start-up failed:', bootFailure); booting = null; return false; });
+  return booting;
+}
+async function boot() {
+  const stage = async (name, fn) => { try { return await fn(); } catch (e) { e.bootStep = name; throw e; } };
+  await stage('database', async () => {
+    db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 1 : 4 });
+    await migrate(db);
+  });
   auth = makeAuth(db, { setupCode: SETUP_CODE });
   store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
-  await store.init().catch((e) => console.error('storage init:', e.message));
-  if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`);
-  return true;
-})();
+  await store.init().catch((e) => console.error('storage init:', redact(e.message)));
+  await stage('database', async () => { if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`); });
+}
 
 const now = () => new Date().toISOString();
 const err = (code, message) => Object.assign(new Error(message), { code });
@@ -335,7 +357,7 @@ export async function handler(req, res) {
   const fwd = url.searchParams.get('__p'); // vercel.json rewrites /api/*, /auth/*, /agent/*, /healthz to the function with the original path here
   if (fwd && /^\/(api|auth|agent|healthz)/.test(fwd)) { url.pathname = fwd; url.searchParams.delete('__p'); }
   if (MISSING.length) return send(res, 503, { ok: false, error: `Server settings missing in Vercel > Settings > Environment Variables: ${MISSING.join(', ')}. Add them, then Redeploy.` });
-  await ready;
+  if (!(await ready())) return send(res, 503, { ok: false, error: `Server start-up failed at: ${bootFailure?.step}. ${bootFailure?.hint}`, cause: bootFailure?.cause });
   try {
     if (url.pathname === '/healthz') return send(res, 200, { ok: true, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
@@ -355,8 +377,10 @@ export async function handler(req, res) {
 
 // local server (this PC): node server/hub.mjs
 if (!VERCEL && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await ready;
-  http.createServer(handler).listen(PORT, HOST, () => console.log(`BloxStash hub on ${HOST}:${PORT} (${ORIGIN}); database ${db.kind}, storage ${store.kind}${SERVERLESS ? ' (serverless mode)' : ''}`));
-  // a writer that was running when the server restarted can never finish: say so (the script is unchanged)
-  for (const r of await db.q("SELECT id, data FROM projects")) { const d = JSON.parse(r.data); if (d.writer?.state === 'running') { d.writer = { ...d.writer, state: 'interrupted', finishedAt: now() }; await db.q('UPDATE projects SET data=$1 WHERE id=$2', [JSON.stringify(d), r.id]); } }
+  (async () => {
+    if (!(await ready())) { console.error('Start-up failed:', bootFailure); process.exit(1); }
+    http.createServer(handler).listen(PORT, HOST, () => console.log(`BloxStash hub on ${HOST}:${PORT} (${ORIGIN}); database ${db.kind}, storage ${store.kind}${SERVERLESS ? ' (serverless mode)' : ''}`));
+    // a writer that was running when the server restarted can never finish: say so (the script is unchanged)
+    for (const r of await db.q("SELECT id, data FROM projects")) { const d = JSON.parse(r.data); if (d.writer?.state === 'running') { d.writer = { ...d.writer, state: 'interrupted', finishedAt: now() }; await db.q('UPDATE projects SET data=$1 WHERE id=$2', [JSON.stringify(d), r.id]); } }
+  })();
 }
