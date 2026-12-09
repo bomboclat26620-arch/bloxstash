@@ -20,10 +20,13 @@ async function api(path, method = 'GET', body) {
 function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => { el.style.display = 'none'; }, 4200); }
 const STATUS = { draft: ['Story', 'warn'], queued_preview: ['Waiting for the render PC (preview)', 'warn'], rendering_preview: ['Making preview stills', 'warn'], stills_ready: ['Preview ready: approve it', 'ok'], queued_final: ['Waiting for the render PC (video)', 'warn'], rendering: ['Rendering the 3D video', 'warn'], done: ['Video ready', 'ok'], failed: ['Failed (your work is kept)', 'bad'], cancelled: ['Cancelled (your work is kept)', 'bad'] };
 const badge = (s) => { const [t, c] = STATUS[s] || [s, '']; return `<span class="badge ${c}">${esc(t)}</span>`; };
+const BRAND = '<div class="brand"><span class="brand-mark">BV</span><div><strong>BloxStash</strong><small>3D STUDIO</small></div></div>';
+const initials = (n) => String(n || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2);
+const thumbOf = (p) => (p.files['thumbnail.png'] || p.files['sheet.jpg'])?.url;
 
 // ------------------------------------------------------------------ auth screens
 function authScreen(title, fields, button, sub, onSubmit) {
-  app.innerHTML = `<div class="center"><div class="card auth"><div class="brand"><span class="logo">BV</span><div><b>BloxStash</b><div class="fine">Roblox-style 3D story videos</div></div></div>
+  app.innerHTML = `<div class="center"><div class="card auth">${BRAND}
     <h2>${esc(title)}</h2>${sub ? `<p class="fine">${sub}</p>` : ''}
     <form id="f">${fields.map(([n, l, t = 'text', ex = '']) => `<label><span>${esc(l)}</span><input name="${n}" type="${t}" ${ex} required></label>`).join('')}<button type="submit">${esc(button)}</button><p class="err" id="e"></p></form></div></div>`;
   $('#f').addEventListener('submit', async (e) => { e.preventDefault(); const b = $('#f button'); b.disabled = true; try { await onSubmit(Object.fromEntries(new FormData(e.target))); } catch (er) { $('#e').textContent = er.message; b.disabled = false; } });
@@ -47,14 +50,19 @@ async function boot() {
 window.addEventListener('hashchange', () => { if (ME) route(); });
 
 // ------------------------------------------------------------------ shell
-function shell(tab, inner) {
+const TITLES = { videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'] };
+function shell(tab, inner, title) {
   onClick = null; onChange = null;
-  const a = ME.agent;
-  app.innerHTML = `<div class="top"><span class="logo">BV</span><b>BloxStash</b>
-    <nav>${[['videos', 'My videos'], ['new', '+ New video'], ['ai', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', 'Members']] : [])].map(([k, l]) => `<a href="#/${k}" class="${tab === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
-    <span class="spacer"></span>
-    <span class="badge ${a.online ? 'ok' : 'warn'}" title="Videos render on the owner's PC">${a.online ? 'Render PC online' : `Render PC offline${a.lastSeen ? ' (seen ' + new Date(a.lastSeen).toLocaleString() + ')' : ''}`}</span>
-    <span class="fine">${esc(ME.user.name)} · ${esc(ME.user.role)}</span><button class="ghost" id="out">Sign out</button></div><main>${inner}</main>`;
+  const a = ME.agent, [t, sub] = title || TITLES[tab] || TITLES.videos;
+  const nav = [['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : [])];
+  const pc = `<span class="pc-pill ${a.online ? 'on' : 'off'}" title="Videos render on the owner's PC"><i></i>${a.online ? 'Render PC online' : 'Render PC offline'}</span>`;
+  app.innerHTML = `<div class="shell"><aside id="sidebar">${BRAND}
+    ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
+    <nav id="sidenav">${nav.map(([k, i, l]) => `<a href="#/${k}" class="${tab === k ? 'active' : ''}"><span>${i}</span>${l}</a>`).join('')}</nav>
+    <div class="sidebar-foot">${pc}${a.online || !a.lastSeen ? '' : `<p>Last seen ${esc(new Date(a.lastSeen).toLocaleString())}</p>`}
+      <div class="me"><span class="avatar">${esc(initials(ME.user.name))}</span><div><b>${esc(ME.user.name)}</b><small>${esc(ME.user.role)}</small></div><span class="spacer"></span><button class="ghost small" id="out">Sign out</button></div></div></aside>
+    <div id="main"><header id="topbar"><div class="top-title"><h1>${esc(t)}</h1><p>${esc(sub)}</p></div><div class="top-actions">${pc}<span class="avatar" title="${esc(ME.user.name)}">${esc(initials(ME.user.name))}</span></div></header>
+    <section id="page">${inner}</section></div></div>`;
   $('#out').addEventListener('click', async () => { await api('/auth/logout', 'POST'); ME = null; start(); });
 }
 async function route() {
@@ -63,6 +71,7 @@ async function route() {
   const [tab, id] = h.split('/');
   try { ME = { ...ME, ...(await api('/api/me')) }; } catch { return; }
   if (tab === 'p' && id) return projectPage(id);
+  if (tab === 'maker') return makerPage();
   if (tab === 'new') return newPage();
   if (tab === 'ai') return aiPage();
   if (tab === 'members') return membersPage();
@@ -72,17 +81,23 @@ async function route() {
 // ------------------------------------------------------------------ pages
 async function videosPage() {
   const list = await api('/api/projects');
-  shell('videos', `<div class="row"><h2>My videos</h2><span class="spacer"></span><a class="btn" href="#/new">+ New video</a></div>
-    ${ME.agent.online ? '' : '<p class="callout">The render PC is offline right now. You can still write stories and queue videos; they render as soon as the owner\'s PC is on.</p>'}
-    <div class="grid">${list.map((p) => `<a class="card" href="#/p/${p.id}" style="text-decoration:none;color:inherit">
-      ${p.files['thumbnail.png'] ? `<img class="sheet" src="${esc(p.files['thumbnail.png'].url)}" alt="" loading="lazy">` : ''}
-      <h3>${esc(p.title)}</h3><p>${badge(p.status)} ${p.visibility === 'shared' ? '<span class="badge">shared</span>' : ''}</p><p class="fine">${p.mine ? 'Yours' : `By ${esc(p.ownerName || 'a member')}`} · ${new Date(p.updatedAt).toLocaleString()}</p></a>`).join('') || '<p class="fine">No videos yet.</p>'}</div>`);
+  shell('videos', `${ME.agent.online ? '' : '<p class="callout">The render PC is offline right now. You can still write stories and queue videos; they render as soon as the owner\'s PC is on.</p>'}
+    ${list.length ? `<div class="vgrid">${list.map((p) => `<a class="vcard" href="#/p/${p.id}">
+      <div class="vthumb">${thumbOf(p) ? `<img src="${esc(thumbOf(p))}" alt="" loading="lazy">` : '<span class="ph">🎬</span>'}${p.visibility === 'shared' ? '<span class="badge">Shared</span>' : ''}</div>
+      <div class="vbody"><h4>${esc(p.title)}</h4><div>${badge(p.status)}</div><span class="fine">${p.mine ? 'Yours' : `By ${esc(p.ownerName || 'a member')}`} · ${new Date(p.updatedAt).toLocaleString()}</span></div></a>`).join('')}</div>`
+    : `<div class="card empty"><h3>No videos yet</h3><p>Write an idea, let AI turn it into a 55-second story, approve it, and the render PC makes the 3D video.</p>${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}</div>`}`);
+}
+async function makerPage() {
+  const list = await api('/api/projects');
+  const p = list.find((x) => x.canWrite) || list[0];
+  if (p) { location.replace(`#/p/${p.id}`); return; }
+  shell('maker', `<div class="card empty"><h3>No project open</h3><p>Start a new video and it opens here, in the Video Maker.</p>${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}</div>`);
 }
 function newPage() {
   if (ME.user.role === 'viewer') return shell('new', '<p>Viewers can watch and download shared videos but cannot create new ones.</p>');
   const draft = JSON.parse(localStorage.getItem('bx.newDraft') || '{}');
   const opt = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('');
-  shell('new', `<div class="card"><h2>New Roblox story video</h2><p class="fine">50-60 seconds, 1080 x 1920, rendered in 3D with the BloxStash engine and its skills (roblox-reels, roblox-in-this-town, captions).</p>
+  shell('new', `<div class="card" style="max-width:880px"><span class="eyebrow">Roblox story video</span><h2>What happens in your town?</h2><p class="fine">Rendered in 3D with the BloxStash engine and its skills (roblox-reels, roblox-in-this-town, captions).</p>
     <form id="nf"><label><span>Story name</span><input name="title" value="${esc(draft.title || '')}" placeholder="In this town, nobody can lie"></label>
     <label><span>Your idea (kept; the AI builds on it, never replaces it)</span><textarea name="premise" style="min-height:120px">${esc(draft.premise || '')}</textarea></label>
     <div class="row"><label style="flex:1"><span>Format</span><select name="format">${opt([['town', 'Roblox In This Town'], ['world', 'Roblox In This World']], draft.format)}</select></label>
@@ -110,8 +125,8 @@ function newPage() {
 
 const DKEY = (id) => `bx.draft.${id}`;
 async function projectPage(id) {
-  let p;
-  try { p = await api(`/api/projects/${id}`); } catch (e) { return shell('videos', `<p class="callout bad">${esc(e.message)}</p>`); }
+  let p, list = [];
+  try { [p, list] = await Promise.all([api(`/api/projects/${id}`), api('/api/projects').catch(() => [])]); } catch (e) { return shell('maker', `<p class="callout bad">${esc(e.message)}</p>`); }
   const local = JSON.parse(localStorage.getItem(DKEY(id)) || 'null');
   const unsaved = local && local.base === p.script && local.text !== p.script ? local.text : null; // edits the server has not confirmed
   const steps = [['draft', 'Story'], ['queued_preview', 'Preview'], ['stills_ready', 'Approve stills'], ['rendering', '3D render'], ['done', 'Video']];
@@ -120,35 +135,56 @@ async function projectPage(id) {
   const w = p.writer || {};
   const ed = p.canWrite;
   const prog = p.job?.state === 'running' && p.job.progress ? p.job.progress : null;
-  shell('videos', `<div class="row"><a href="#/videos">← My videos</a><span class="spacer"></span>${badge(p.status)}</div>
-  <div class="card"><h2>${esc(p.title)}</h2><div class="steps">${steps.map(([k, l]) => `<span class="${order.indexOf(k) < at ? 'done' : order.indexOf(k) === at || (k === 'queued_preview' && at === 2) || (k === 'rendering' && at === 4) ? 'on' : ''}">${l}</span>`).join('')}</div>
-    ${p.lastError && p.status === 'failed' ? `<div class="callout bad"><b>What failed:</b> ${esc(p.lastError.stage)}: ${esc(p.lastError.message)}<br><span class="fine">Your story and settings are unchanged. Fix the story if needed (for length problems use Fit length), approve it again to retry.</span></div>` : ''}
-    ${prog ? `<p class="fine">Render PC: ${esc(prog.step || 'working')} ${prog.frames ? `· ${prog.frames.done}/${prog.frames.total} ${esc(prog.frames.kind)}` : ''}</p><div class="bar"><i style="width:${prog.frames ? Math.round((100 * prog.frames.done) / prog.frames.total) : 10}%"></i></div>` : ''}
-    ${['queued_preview', 'queued_final'].includes(p.status) && !ME.agent.online ? '<p class="callout">Queued. The render PC is offline; it starts automatically when the owner\'s PC is on.</p>' : ''}
-    ${['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(p.status) && ed ? '<button class="danger" data-a="cancel-render">Cancel render (keeps everything)</button>' : ''}
-  </div>
-  ${p.files['captioned.mp4'] ? `<div class="card"><h3>Your video ${p.video ? `<span class="fine">${p.video.duration ? p.video.duration + ' s' : ''} ${p.video.width ? `· ${p.video.width}×${p.video.height}` : ''}</span>` : ''}</h3><video controls preload="metadata" src="${esc(p.files['captioned.mp4'].url)}"></video>
-    <div class="row">${['captioned.mp4', 'clean.mp4', 'thumbnail.png', 'captions.srt', 'qa.json'].filter((n) => p.files[n]).map((n) => `<a class="btn ghost" href="${esc(p.files[n].download)}">⬇ ${esc(n)}</a>`).join('')}</div><p class="fine">Download links are private and valid for 1 hour (reload the page for new ones).</p></div>` : ''}
-  ${p.status === 'stills_ready' && p.files['sheet.jpg'] ? `<div class="card"><h3>Preview stills: check the visual direction</h3><img class="sheet" src="${esc(p.files['sheet.jpg'].url)}" alt="preview stills">
-    ${p.durationCheck ? `<p class="fine">Measured length: ${esc(p.durationCheck.seconds)} s (${p.durationCheck.state === 'pass' ? 'PASS' : 'outside 50-60 s'})</p>` : ''}
-    ${ed ? '<button data-a="approve-stills">Approve stills and render the video</button>' : ''}</div>` : ''}
-  <div class="two"><div class="card"><h3>Story <span class="badge" id="sv">${unsaved ? 'Unsaved changes' : 'Saved'}</span></h3>
-    ${w.state === 'running' ? `<p class="callout">AI is writing (${esc(w.route)})… your current script stays until a valid new version arrives. <button class="ghost" data-a="cancel-write">Cancel</button></p>` : ''}
-    ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span><div class="row"><button data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button><a class="btn ghost" href="#/ai">Connect AI</a></div></div>` : ''}
-    ${w.state === 'done' ? `<p class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words). The previous one is under Versions.</p>` : ''}
-    <textarea id="script" ${ed ? '' : 'readonly'}>${esc(unsaved ?? p.script ?? '')}</textarea>
-    <p class="fine" id="wc"></p>
-    ${ed ? `<div class="row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button></div>
-    <p><button data-a="approve-story" ${!['draft', 'failed', 'cancelled', 'stills_ready', 'done'].includes(p.status) ? 'disabled' : ''}>Approve story → make preview</button></p>` : ''}
-    ${(p.scriptVersions || []).length ? `<details><summary>Versions (${p.scriptVersions.length})</summary>${p.scriptVersions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div><b>v${v.n || i + 1}</b> <span class="fine">${new Date(v.at).toLocaleString()} · ${esc(v.source || '')}</span> ${ed ? `<button class="ghost" data-a="restore" data-i="${i}">Restore</button>` : ''}<pre class="v">${esc(v.script)}</pre></div>`).join('')}</details>` : ''}
-  </div>
-  <div class="card"><h3>Settings</h3>
-    <label><span>Story name</span><input data-f="title" value="${esc(p.title)}" ${ed ? '' : 'disabled'}></label>
-    <label><span>Your idea</span><textarea data-f="premise" style="min-height:110px" ${ed ? '' : 'disabled'}>${esc(p.premise)}</textarea></label>
-    <label><span>Length</span><select data-f="targetSeconds" ${ed ? '' : 'disabled'}>${[50, 52, 55, 57, 60].map((n) => `<option ${n === p.targetSeconds ? 'selected' : ''} value="${n}">${n} seconds</option>`).join('')}</select></label>
-    ${p.mine ? `<label><span>Who can see it</span><select data-f="visibility"><option value="private" ${p.visibility === 'private' ? 'selected' : ''}>Only me</option><option value="shared" ${p.visibility === 'shared' ? 'selected' : ''}>Everyone here</option></select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`}
-    <p class="fine">Cast: ${esc((p.castIds || []).map((c) => LIB.characters.find((x) => x.id === c)?.name || c).join(', '))} · World: ${esc(LIB.worlds.find((x) => x.id === p.worldId)?.name || p.worldId || '')}</p>
-    ${p.mine || ['owner', 'admin'].includes(ME.user.role) ? '<button class="danger" data-a="delete">Delete project</button>' : ''}</div></div>`);
+  const busyNow = ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(p.status);
+  const words = (p.script || '').split(/\s+/).filter(Boolean).length;
+  // pipeline, like the PC app's Generate Full Video panel
+  const pipe = [
+    ['Story written', words >= 120 ? 'done' : w.state === 'running' ? 'on' : '', words ? `${words} words` : 'write it or use Write with AI'],
+    ['Story approved', at >= 1 ? 'done' : '', at >= 1 ? '' : 'press Approve story'],
+    ['Preview stills (render PC)', at >= 3 ? 'done' : at === 1 || at === 2 ? 'on' : '', at === 1 && !ME.agent.online ? 'waiting for the render PC' : at === 2 && prog ? esc(prog.step || 'working') : ''],
+    ['Stills approved', at >= 4 ? 'done' : at === 3 ? 'on' : '', at === 3 ? 'check the stills, then approve' : ''],
+    ['3D render, voice, captions, QA (render PC)', at >= 6 ? 'done' : at === 4 || at === 5 ? 'on' : '', at === 4 && !ME.agent.online ? 'waiting for the render PC' : at === 5 && prog ? `${esc(prog.step || 'working')}${prog.frames ? ` · ${prog.frames.done}/${prog.frames.total} ${esc(prog.frames.kind)}` : ''}` : ''],
+    ['Video ready to download', at >= 6 ? 'done' : '', ''],
+  ];
+  if (p.status === 'failed') { const i = pipe.findIndex((x) => x[1] !== 'done'); if (i >= 0) pipe[i] = [pipe[i][0], 'bad', esc(p.lastError?.stage || 'failed')]; }
+  const primary = !ed ? '' : p.status === 'stills_ready' ? '<button class="big" data-a="approve-stills">APPROVE STILLS → RENDER VIDEO</button>'
+    : busyNow ? '<button class="danger" data-a="cancel-render">Cancel render</button>'
+    : `<button class="big" data-a="approve-story" ${['draft', 'failed', 'cancelled', 'stills_ready', 'done'].includes(p.status) ? '' : 'disabled'}>${p.status === 'done' ? 'RENDER AGAIN' : 'APPROVE STORY → MAKE PREVIEW'}</button>`;
+  const castNames = (p.castIds || []).map((c) => LIB.characters.find((x) => x.id === c)?.name || c).join(', ') || '—';
+  const worldName = LIB.worlds.find((x) => x.id === p.worldId)?.name || p.worldId || '—';
+  shell('maker', `<div class="card vm-toolbar"><span class="vm-title">${esc(p.title)}</span><span class="badge">${esc(p.format || 'In This Town')}</span>${badge(p.status)}
+    <div class="stages">${steps.map(([k, l]) => `<span class="${order.indexOf(k) < at ? 'done' : order.indexOf(k) === at || (k === 'queued_preview' && at === 2) || (k === 'rendering' && at === 4) ? 'on' : ''}">${l}</span>`).join('')}</div>
+    <span class="spacer"></span>${primary}</div>
+  <div class="vm-body">
+    <aside class="panel vm-left"><div class="panel-head">Projects<span class="spacer"></span>${ME.user.role === 'viewer' ? '' : '<a class="btn small" href="#/new">+ New</a>'}</div>
+      <div class="panel-body">${list.map((x) => `<a class="vm-item ${x.id === p.id ? 'on' : ''}" href="#/p/${x.id}">${esc(x.title)}<small>${esc((STATUS[x.status] || [x.status])[0])}${x.mine ? '' : ` · by ${esc(x.ownerName || 'a member')}`}</small></a>`).join('') || '<p class="fine">No projects.</p>'}</div></aside>
+    <div class="vm-center">
+      ${p.lastError && p.status === 'failed' ? `<div class="callout bad"><b>What failed:</b> ${esc(p.lastError.stage)}: ${esc(p.lastError.message)}<br><span class="fine">Your story and settings are unchanged. Fix the story if needed (for length problems use Fit length), then approve it again to retry.</span></div>` : ''}
+      ${p.files['captioned.mp4'] ? `<div class="card"><div class="story-head"><h3>Your video</h3>${p.video ? `<span class="fine">${p.video.duration ? p.video.duration + ' s' : ''} ${p.video.width ? `· ${p.video.width}×${p.video.height}` : ''}</span>` : ''}</div><video controls preload="metadata" src="${esc(p.files['captioned.mp4'].url)}"></video>
+        <div class="row" style="margin-top:10px">${['captioned.mp4', 'clean.mp4', 'thumbnail.png', 'captions.srt', 'qa.json'].filter((n) => p.files[n]).map((n) => `<a class="btn ghost small" href="${esc(p.files[n].download)}">⬇ ${esc(n)}</a>`).join('')}</div><p class="fine" style="margin-top:6px">Download links are private and valid for 1 hour (reload the page for new ones).</p></div>` : ''}
+      ${p.status === 'stills_ready' && p.files['sheet.jpg'] ? `<div class="card"><div class="story-head"><h3>Preview stills</h3><span class="fine">check the visual direction</span></div><img class="sheet" src="${esc(p.files['sheet.jpg'].url)}" alt="preview stills">
+        ${p.durationCheck ? `<p class="fine" style="margin-top:8px">Measured length: ${esc(p.durationCheck.seconds)} s (${p.durationCheck.state === 'pass' ? 'PASS' : 'outside 50-60 s'})</p>` : ''}</div>` : ''}
+      <div class="card"><div class="story-head"><h3>Story</h3><span class="badge" id="sv">${unsaved ? 'Unsaved changes' : 'Saved'}</span></div>
+        ${w.state === 'running' ? `<div class="callout">AI is writing (${esc(w.route)})… your current script stays until a valid new version arrives. <button class="ghost small" data-a="cancel-write">Cancel</button></div>` : ''}
+        ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span><div class="row"><button class="small" data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button><a class="btn ghost small" href="#/ai">Connect AI</a></div></div>` : ''}
+        ${w.state === 'done' ? `<div class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words). The previous one is under Versions.</div>` : ''}
+        <textarea id="script" ${ed ? '' : 'readonly'} placeholder="${ed ? 'Write the narration here, one line per sentence, or press Write with AI.' : ''}">${esc(unsaved ?? p.script ?? '')}</textarea>
+        <p class="fine" id="wc" style="margin-top:6px"></p>
+        ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button></div>` : ''}
+        ${(p.scriptVersions || []).length ? `<details><summary>Versions (${p.scriptVersions.length})</summary>${p.scriptVersions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="version"><div class="row"><b>v${v.n || i + 1}</b><span class="fine">${new Date(v.at).toLocaleString()} · ${esc(v.source || '')}</span><span class="spacer"></span>${ed ? `<button class="ghost small" data-a="restore" data-i="${i}">Restore</button>` : ''}</div><pre class="v">${esc(v.script)}</pre></div>`).join('')}</details>` : ''}
+      </div>
+      <div class="card"><span class="eyebrow">Make the video</span><ul class="steps-list">${pipe.map(([l, c, d], i) => `<li class="${c}"><b>${c === 'done' ? '✓' : c === 'bad' ? '✕' : c === 'on' ? '●' : '○'}</b><span>${i + 1}. ${esc(l)}${d ? ` <small>· ${d}</small>` : ''}</span></li>`).join('')}</ul>
+        ${prog?.frames ? `<div class="bar"><i style="width:${Math.round((100 * prog.frames.done) / prog.frames.total)}%"></i></div>` : ''}
+        ${['queued_preview', 'queued_final'].includes(p.status) && !ME.agent.online ? '<p class="callout">Queued. The render PC is offline; it starts automatically when the owner\'s PC is on.</p>' : ''}</div>
+    </div>
+    <aside class="panel vm-right"><div class="panel-head">Project</div><div class="panel-body">
+      <dl class="props"><dt>World</dt><dd>${esc(worldName)}</dd><dt>Cast</dt><dd>${esc(castNames)}</dd><dt>Length</dt><dd>${esc(p.targetSeconds)} s target</dd><dt>Output</dt><dd>1080×1920 · 30 fps</dd><dt>Owner</dt><dd>${p.mine ? 'You' : esc(p.ownerName || 'a member')}</dd></dl>
+      <label><span>Story name</span><input data-f="title" value="${esc(p.title)}" ${ed ? '' : 'disabled'}></label>
+      <label><span>Your idea</span><textarea data-f="premise" ${ed ? '' : 'disabled'}>${esc(p.premise)}</textarea></label>
+      <label><span>Length</span><select data-f="targetSeconds" ${ed ? '' : 'disabled'}>${[50, 52, 55, 57, 60].map((n) => `<option ${n === p.targetSeconds ? 'selected' : ''} value="${n}">${n} seconds</option>`).join('')}</select></label>
+      ${p.mine ? `<label><span>Who can see it</span><select data-f="visibility"><option value="private" ${p.visibility === 'private' ? 'selected' : ''}>Only me</option><option value="shared" ${p.visibility === 'shared' ? 'selected' : ''}>Everyone here</option></select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`}
+      ${p.mine || ['owner', 'admin'].includes(ME.user.role) ? '<button class="danger small" data-a="delete">Delete project</button>' : ''}</div></aside>
+  </div>`, [p.title, 'Video Maker · story, preview stills, 3D render on the render PC, download.']);
   let rev = p.rev, base = p.script, saveT = 0;
   const ta = $('#script'), sv = $('#sv'), wc = () => { $('#wc').textContent = `${ta.value.split(/\s+/).filter(Boolean).length} words · aim about 180-215 for ${p.targetSeconds} s (the real length is measured from the voice)`; };
   wc();
@@ -199,7 +235,7 @@ async function aiPage() {
 
 async function membersPage() {
   const d = await api('/auth/members');
-  shell('members', `<div class="card"><h2>Members & access</h2><form id="inv" class="row"><input name="email" type="email" placeholder="friend@example.com (optional)" style="flex:2"><select name="role" style="flex:1"><option value="editor">Editor</option><option value="viewer">Viewer</option>${ME.user.role === 'owner' ? '<option value="admin">Admin</option>' : ''}</select><select name="days" style="flex:1"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select><button>Create invite link</button></form><div id="out"></div></div>${ME.user.role === 'owner' ? '<div class="card"><h3>Render PC</h3><p class="fine">Videos render on your PC. Put these two lines in <b>.env.local</b> in the BloxStash folder on that PC, then run <b>npm run render-pc</b>. Keep the token private: it lets a PC take render jobs.</p><button class="ghost" data-a="agent">Show PC connection lines</button><div id="agentout"></div></div>' : ''}
+  shell('members', `<div class="card"><h3>Invite a friend</h3><p class="fine" style="margin-bottom:10px">The link works once and expires.</p><form id="inv" class="form-row"><input name="email" type="email" placeholder="friend@example.com (optional)"><select name="role"><option value="editor">Editor</option><option value="viewer">Viewer</option>${ME.user.role === 'owner' ? '<option value="admin">Admin</option>' : ''}</select><select name="days"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option></select><button>Create invite link</button></form><div id="out"></div></div>${ME.user.role === 'owner' ? '<div class="card"><h3>Render PC</h3><p class="fine">Videos render on your PC. Put these two lines in <b>.env.local</b> in the BloxStash folder on that PC, then run <b>npm run render-pc</b>. Keep the token private: it lets a PC take render jobs.</p><button class="ghost" data-a="agent">Show PC connection lines</button><div id="agentout"></div></div>' : ''}
   <div class="card"><table><tr><th>Name</th><th>Email</th><th>Role</th><th>Last sign-in</th><th></th></tr>${d.members.map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.email)}</td><td>${m.role === 'owner' ? 'owner' : `<select data-role="${m.id}">${['admin', 'editor', 'viewer'].map((r) => `<option ${r === m.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td><td>${m.lastLogin ? new Date(m.lastLogin).toLocaleString() : '—'}</td><td>${m.role === 'owner' ? '' : `<button class="ghost" data-a="reset" data-id="${m.id}">Reset link</button> <button class="${m.disabled ? '' : 'danger'}" data-a="${m.disabled ? 'restore' : 'revoke'}" data-id="${m.id}">${m.disabled ? 'Restore' : 'Revoke'}</button>`}</td></tr>`).join('')}</table>
   <h3>Open invites</h3>${d.invites.filter((i) => !i.used_at && !i.revoked_at && i.expires_at > new Date().toISOString()).map((i) => `<p>${esc(i.email || 'any email')} as ${esc(i.role)}, until ${new Date(i.expires_at).toLocaleString()} <button class="ghost" data-a="cancel" data-id="${i.id}">Cancel</button></p>`).join('') || '<p class="fine">None.</p>'}</div>`);
   $('#inv').addEventListener('submit', async (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); try { const r = await api('/auth/invites', 'POST', { email: f.email || undefined, role: f.role, days: Number(f.days) }); $('#out').innerHTML = `<p class="callout ok">Send this link (works once): <input readonly value="${esc(r.link)}"></p>`; } catch (er) { toast(er.message); } });

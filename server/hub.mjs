@@ -145,7 +145,7 @@ async function startWriter(u, p, action, via) {
   let pick = null;
   for (const id of order) { const k = await keyFor(u, id); if (k) { pick = { id, ...k }; break; } }
   if (!pick) {
-    p.data.writer = { state: 'failed', action, at: now(), diagnostic: { kind: 'not_configured', cause: causeOf('not_configured'), details: 'Add an OpenAI, Groq or Gemini key in Connect AI (or ask the owner to share one).', possibleCauses: [], actions: ['Open Connect AI'] } };
+    p.data.writer = { state: 'failed', action, at: now(), diagnostic: { kind: 'not_configured', cause: causeOf('not_configured'), details: 'Add an OpenAI, Groq, Gemini or Anthropic key in Connect AI (or ask the owner to share one).', possibleCauses: [], actions: ['Open Connect AI'] } };
     return saveP(p);
   }
   const runId = crypto.randomUUID();
@@ -277,7 +277,7 @@ async function apiRoutes(req, res, url, u) {
   }
   // Connect AI (per person)
   if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model }])), canShare: u.role === 'owner' });
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini)$/))) {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {
       const b = await body(req); const cur = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]);
@@ -290,7 +290,7 @@ async function apiRoutes(req, res, url, u) {
     }
     if (m === 'DELETE') { await db.q('DELETE FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]); return send(res, 200, { keys: await keysView(u) }); }
   }
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini)\/test$/)) && m === 'POST') {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)\/test$/)) && m === 'POST') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     const r = await testProvider(x[1], k.model || undefined, null, k.key);
     if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
