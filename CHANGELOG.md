@@ -3,6 +3,17 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.2.0 - 2026-12-09
+- Home: real numbers for each member (projects, finished videos, rendering, stories, characters, worlds, Radar
+  references, AI providers ready), recent videos and projects, system status (database, storage, render PC, story
+  skills, each AI key) and quick actions. Signing in opens Home.
+- Radar on the website: In This Town, In This World, School, Family, Horror, Mystery and Comedy stories from the
+  YouTube Data API (own key or the owner's shared key), viral score and views per day (same maths as the PC Radar),
+  Save (private per member), Analyze (hook, idea, structure, roles, environment, scenes, camera, narration, ending,
+  from public metadata only) and Create My Version (an original story with your characters, written with the
+  skills, opened in the Video Maker). Searches are cached 30 minutes to save quota.
+- Connect AI: ElevenLabs and YouTube Data API cards, Refresh models from the provider, latency of each real test.
+
 ## v1.1.2 - 2026-12-09
 - Fix: the private storage bucket could never be created, because it asked for a 200 MB file limit and Supabase Free
   allows 50 MB per file. It now uses 50 MB, so uploads, downloads and backups work; the waiting database update

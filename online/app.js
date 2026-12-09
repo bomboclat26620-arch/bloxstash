@@ -47,17 +47,17 @@ async function start() {
 }
 async function boot() {
   try { ME = await api('/api/me'); LIB = await api('/api/library'); } catch { return start(); }
-  if (!location.hash || location.hash.startsWith('#/invite') || location.hash.startsWith('#/reset')) location.hash = '#/videos';
+  if (!location.hash || location.hash.startsWith('#/invite') || location.hash.startsWith('#/reset')) location.hash = '#/home';
   route();
 }
 window.addEventListener('hashchange', () => { if (ME) route(); });
 
 // ------------------------------------------------------------------ shell
-const TITLES = { videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
+const TITLES = { home: ['Home', 'Your workspace at a glance, from real data.'], radar: ['Radar', 'Roblox story inspiration from YouTube: save, analyse, create your own version.'], videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
 function shell(tab, inner, title) {
   onClick = null; onChange = null;
   const a = ME.agent, [t, sub] = title || TITLES[tab] || TITLES.videos;
-  const nav = [['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
+  const nav = [['home', '⌂', 'Home'], ['radar', '◈', 'Radar'], ['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
   const pc = `<span class="pc-pill ${a.online ? 'on' : 'off'}" title="Videos render on the owner's PC"><i></i>${a.online ? 'Render PC online' : 'Render PC offline'}</span>`;
   app.innerHTML = `<div class="shell"><aside id="sidebar">${BRAND}
     ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
@@ -79,7 +79,9 @@ async function route() {
   if (tab === 'ai') return aiPage();
   if (tab === 'members') return membersPage();
   if (tab === 'owner') return ownerPage();
-  return videosPage();
+  if (tab === 'videos') return videosPage();
+  if (tab === 'radar') return radarPage();
+  return homePage();
 }
 
 // ------------------------------------------------------------------ pages
@@ -219,21 +221,95 @@ async function projectPage(id) {
 
 async function aiPage() {
   const d = await api('/api/keys');
-  shell('ai', `<div class="card"><h2>Connect AI</h2><p class="fine">Your key writes your stories. It is stored encrypted on the server and never shown to anyone (the owner included). ${d.canShare ? 'As owner you can share a key so members can use it without seeing it.' : ''}</p></div>
-  <div class="grid">${Object.entries(d.providers).map(([id, pv]) => { const k = d.keys[id] || {}; const st = k.status?.state; return `<div class="card"><h3>${esc(pv.name)} ${k.sharedByOwner ? '<span class="badge ok">shared by the owner</span>' : st === 'connected' ? '<span class="badge ok">Connected</span>' : st === 'failed' ? '<span class="badge bad">Failed</span>' : k.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not connected</span>'}</h3>
+  const card = ([id, pv]) => {
+    const k = d.keys[id] || {}; const st = k.status?.state;
+    const badgeH = k.sharedByOwner ? '<span class="badge ok">Shared by the owner</span>' : st === 'connected' ? '<span class="badge ok">Connected</span>' : st === 'failed' ? '<span class="badge bad">Failed</span>' : k.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not connected</span>';
+    return `<div class="card"><div class="story-head"><h3>${esc(pv.name)}</h3>${badgeH}</div>${pv.note ? `<p class="fine">${esc(pv.note)}</p>` : ''}
     <label><span>API key</span><input data-k="${id}" type="password" autocomplete="off" placeholder="${k.last4 ? 'saved, ends in ' + esc(k.last4) : 'paste your key'}"></label>
-    <label><span>Model</span><input data-m="${id}" value="${esc(k.model || pv.model)}"></label>
-    ${d.canShare ? `<label class="row"><input type="checkbox" data-s="${id}" ${k.shared ? 'checked' : ''} style="width:auto;min-height:auto"> Share with members (they cannot see the key)</label>` : ''}
-    ${k.status?.detail ? `<p class="fine">${esc(k.status.detail)}</p>` : ''}
-    <div class="row"><button data-a="save" data-id="${id}">Save</button><button class="ghost" data-a="test" data-id="${id}" ${k.saved ? '' : 'disabled'}>Test connection</button>${k.saved && !k.sharedByOwner ? `<button class="danger" data-a="del" data-id="${id}">Delete</button>` : ''}</div></div>`; }).join('')}</div>`);
+    ${pv.text ? `<label><span>Model</span><div class="row" style="flex-wrap:nowrap"><input data-m="${id}" list="ml-${id}" value="${esc(k.model || pv.model)}"><button class="ghost small" data-a="models" data-id="${id}" ${k.saved ? '' : 'disabled'} title="Load the models this key can use">Refresh models</button></div><datalist id="ml-${id}"></datalist></label>` : ''}
+    ${d.canShare ? `<label class="row"><input type="checkbox" data-s="${id}" ${k.shared ? 'checked' : ''}> Share with members (they cannot see the key)</label>` : ''}
+    ${k.status?.detail ? `<p class="fine">${esc(k.status.detail)}${k.status.ms ? ` · ${esc(k.status.ms)} ms` : ''}${k.status.at ? ` · tested ${esc(new Date(k.status.at).toLocaleString())}` : ''}</p>` : ''}
+    <div class="row" style="margin-top:8px"><button class="small" data-a="save" data-id="${id}">Save</button><button class="ghost small" data-a="test" data-id="${id}" ${k.saved ? '' : 'disabled'}>Test connection</button>${k.saved && !k.sharedByOwner ? `<button class="danger small" data-a="del" data-id="${id}">Delete key</button>` : ''}</div></div>`;
+  };
+  const all = Object.entries(d.providers);
+  shell('ai', `<p class="fine">Keys are stored encrypted on the server and never sent back to any browser (the owner's included). "Connected" appears only after a real request to the provider succeeds.${d.canShare ? ' As owner you can share a key so members use it without seeing it.' : ''}</p>
+  <span class="eyebrow">Story writing</span><div class="grid">${all.filter(([, v]) => v.text).map(card).join('')}</div>
+  <span class="eyebrow" style="margin-top:6px">Voice and Radar</span><div class="grid">${all.filter(([, v]) => !v.text).map(card).join('')}</div>`);
   onClick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return; const id = b.dataset.id;
     try {
-      if (b.dataset.a === 'save') await api(`/api/keys/${id}`, 'PUT', { key: $(`[data-k="${id}"]`).value.trim() || undefined, model: $(`[data-m="${id}"]`).value.trim(), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
-      if (b.dataset.a === 'test') { b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}` : `Not connected: ${r.detail}`); }
+      if (b.dataset.a === 'models') { b.textContent = 'Loading…'; const r = await api(`/api/keys/${id}/models`); $(`#ml-${id}`).innerHTML = r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join(''); b.textContent = `${r.models.length} models`; toast(`${r.models.length} models available: pick one in the Model field, then Save`); return; }
+      if (b.dataset.a === 'save') await api(`/api/keys/${id}`, 'PUT', { key: $(`[data-k="${id}"]`).value.trim() || undefined, ...($(`[data-m="${id}"]`) ? { model: $(`[data-m="${id}"]`).value.trim() } : {}), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
+      if (b.dataset.a === 'test') { b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}${r.ms ? ` (${r.ms} ms)` : ''}` : `Not connected: ${r.detail}`); }
       if (b.dataset.a === 'del') { if (!confirm('Delete this key?')) return; await api(`/api/keys/${id}`, 'DELETE'); }
       aiPage();
-    } catch (er) { toast(er.message); }
+    } catch (er) { toast(er.message); if (b.dataset.a === 'models') b.textContent = 'Refresh models'; }
+  };
+}
+
+// ------------------------------------------------------------------ Home (real numbers for this member)
+async function homePage() {
+  let h; try { h = await api('/api/home'); } catch (e) { return shell('home', `<p class="callout bad">${esc(e.message)}</p>`); }
+  const s = h.stats, sys = h.system, ok = (v, t) => `<span class="badge ${v ? 'ok' : 'warn'}">${esc(t || (v ? 'OK' : 'Check'))}</span>`;
+  const tile = (n, l) => `<div class="card stat"><b>${esc(n)}</b><span>${esc(l)}</span></div>`;
+  const qa = [['#/new', '✦', 'New Story'], ['#/maker', '▤', 'Open Video Maker'], ['#/radar', '◈', 'Open Radar'], ['#/ai', '⌁', 'Connect AI']];
+  shell('home', `<div class="hero"><div><span class="eyebrow">${esc(new Date(h.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</span>
+      <h2>Welcome back, ${esc(h.user.name)}.</h2><p>BloxStash workspace · ${esc(h.user.role)}. Write a story, let your render PC turn it into a 55-second 3D video, then download it.</p>
+      <div class="row">${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}<a class="btn ghost" href="#/radar">Scan Radar</a></div></div>
+      <div class="qa">${qa.map(([hr, i, l]) => `<a class="qa-item" href="${hr}"><span>${i}</span>${esc(l)}</a>`).join('')}</div></div>
+    <div class="stats">${tile(s.projects, 'Your projects')}${tile(s.videos, 'Finished videos')}${tile(s.rendering, 'Rendering or queued')}${tile(s.stories, 'Saved stories')}${tile(s.characters, 'Characters')}${tile(s.worlds, 'Worlds')}${tile(s.radarSaved, 'Radar references')}${tile(s.providers, 'AI providers ready')}</div>
+    <div class="owner-grid">
+      <div class="card"><span class="eyebrow">Recent videos</span>${h.recentVideos.length ? `<div class="vgrid">${h.recentVideos.map((v) => `<a class="vcard" href="#/p/${v.id}"><div class="vthumb">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">🎬</span>'}</div><div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${v.duration ? `${esc(v.duration)} s · ` : ''}${esc(new Date(v.at).toLocaleDateString())}</span></div></a>`).join('')}</div>` : '<p class="fine">No finished videos yet.</p>'}
+        <span class="eyebrow" style="margin-top:16px">Recent projects</span>${h.recentProjects.map((p) => `<a class="vm-item" href="#/p/${p.id}" style="margin-top:6px">${esc(p.title)}<small>${esc((STATUS[p.status] || [p.status])[0])} · ${esc(p.owner)} · ${esc(new Date(p.updatedAt).toLocaleString())}</small></a>`).join('') || '<p class="fine">No projects yet.</p>'}</div>
+      <div class="card"><span class="eyebrow">System status</span><table>
+        <tr><td>Database</td><td>${esc(sys.database.ms)} ms</td><td>${ok(sys.database.ok)}</td></tr>
+        <tr><td>Video storage and downloads</td><td>${sys.storage.problem ? esc(sys.storage.problem) : 'ready'}</td><td>${ok(sys.storage.ok)}</td></tr>
+        <tr><td>Render PC (3D video)</td><td>${sys.renderPc.online ? esc(sys.renderPc.pcName || 'online') : 'offline: videos wait in the queue'}</td><td>${ok(sys.renderPc.online, sys.renderPc.online ? 'Online' : 'Offline')}</td></tr>
+        <tr><td>Story skills</td><td>${sys.skills.ok ? `${esc(sys.skills.files)} skill files loaded (roblox-in-this-town, roblox-reels)` : 'not readable'}</td><td>${ok(sys.skills.ok)}</td></tr>
+        ${sys.ai.map((a) => `<tr><td>AI: ${esc(a.name)}</td><td>${esc(a.state)}</td><td>${ok(a.state === 'connected' || a.state === 'shared by owner')}</td></tr>`).join('') || '<tr><td>AI providers</td><td>no key yet: add one in Connect AI</td><td><span class="badge warn">Check</span></td></tr>'}
+      </table></div></div>`);
+}
+
+// ------------------------------------------------------------------ Radar
+let RADAR = { category: 'town', q: '', range: '30d', sort: 'views', tab: 'search', page: '' };
+async function radarPage() {
+  const tabs = `<div class="row radar-tabs"><button class="${RADAR.tab === 'search' ? '' : 'ghost'} small" data-a="tab" data-v="search">Discover</button><button class="${RADAR.tab === 'saved' ? '' : 'ghost'} small" data-a="tab" data-v="saved">Saved</button></div>`;
+  shell('radar', `${tabs}<div class="card"><p class="fine">Loading…</p></div>`);
+  let res, cats;
+  try {
+    cats = (await api('/api/radar/categories')).categories;
+    res = RADAR.tab === 'saved' ? await api('/api/radar/saved') : await api(`/api/radar/search?${new URLSearchParams({ category: RADAR.category, q: RADAR.q, range: RADAR.range, sort: RADAR.sort, pageToken: RADAR.page })}`);
+  } catch (e) {
+    return shell('radar', `${tabs}<div class="callout bad">${esc(e.message)}</div>${/YouTube Data API key/.test(e.message) ? '<a class="btn" href="#/ai">Open Connect AI</a>' : ''}`);
+  }
+  const num = (n) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : String(n));
+  const card = (v) => `<div class="vcard radar-card" data-id="${v.id}"><a class="vthumb" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">▶</span>'}${v.score.value != null ? `<span class="badge">Score ${esc(v.score.value)}</span>` : ''}</a>
+    <div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${esc(v.channel)} · ${esc(v.platform)} · ${v.publishedAt ? esc(new Date(v.publishedAt).toLocaleDateString()) : ''}</span>
+      <span class="fine">${num(v.metrics.views.value)} views · ${num(v.metrics.likes.value)} likes · ${num(v.metrics.comments.value)} comments${v.metrics.viewsPerDay.value != null ? ` · ${num(v.metrics.viewsPerDay.value)}/day` : ''}</span>
+      <span class="fine">Discovered ${esc(new Date(v.firstSeen).toLocaleDateString())}${v.saved ? ' · <b>Saved</b>' : ''}${v.analysis ? ' · analysed' : ''}</span>
+      <div class="row" style="margin-top:6px"><button class="${v.saved ? 'ghost' : ''} small" data-a="${v.saved ? 'unsave' : 'save'}">${v.saved ? 'Saved ✓' : 'Save'}</button><button class="ghost small" data-a="analyze">${v.analysis ? 'Analysis' : 'Analyze'}</button><a class="btn ghost small" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open</a>${ME.user.role === 'viewer' ? '' : '<button class="small" data-a="create">Create My Version</button>'}</div>
+      <div class="analysis"></div></div></div>`;
+  const filters = RADAR.tab === 'saved' ? '' : `<div class="card radar-filters"><div class="row">${Object.entries(cats).map(([k, l]) => `<button class="${RADAR.category === k && !RADAR.q ? '' : 'ghost'} small" data-a="cat" data-v="${k}">${esc(l)}</button>`).join('')}</div>
+    <form id="rq" class="form-row" style="margin-top:10px"><input name="q" value="${esc(RADAR.q)}" placeholder="Or search your own words, e.g. roblox story nobody can lie"><select name="range">${[['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['90d', 'Last 90 days'], ['1y', 'Last year'], ['all', 'All time']].map(([v, l]) => `<option value="${v}" ${RADAR.range === v ? 'selected' : ''}>${l}</option>`).join('')}</select><select name="sort">${[['views', 'Most views'], ['recent', 'Most recent'], ['score', 'Highest viral score']].map(([v, l]) => `<option value="${v}" ${RADAR.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select><button>Search</button></form>
+    ${res.note ? `<p class="fine" style="margin-top:8px">${esc(res.note)}</p>` : ''}</div>`;
+  const items = res.items || [];
+  shell('radar', `${tabs}${filters}${items.length ? `<div class="vgrid radar-grid">${items.map(card).join('')}</div>` : `<div class="card empty"><h3>${RADAR.tab === 'saved' ? 'Nothing saved yet' : 'No videos found'}</h3><p>${RADAR.tab === 'saved' ? 'Press Save on a video in Discover.' : 'Try another category, range or words.'}</p></div>`}
+    ${RADAR.tab === 'search' && (res.page?.next || res.page?.prev) ? `<div class="row">${res.page.prev ? `<button class="ghost small" data-a="page" data-v="${esc(res.page.prev)}">← Previous</button>` : ''}${res.page.next ? `<button class="ghost small" data-a="page" data-v="${esc(res.page.next)}">Next →</button>` : ''}</div>` : ''}
+    <p class="fine">Radar reads only public data from the YouTube Data API (title, channel, description, tags, counts). Videos are never downloaded. Create My Version writes an original story with your characters; it never copies the source.</p>`);
+  const showAnalysis = (el, a) => { el.innerHTML = `<dl class="props analysis-box">${[['Hook', a.hook], ['Story idea', a.story_idea], ['Structure', a.structure], ['Characters', (a.character_roles || []).join(', ')], ['Environment', a.environment], ['Scenes', (a.scene_sequence || []).join(' → ')], ['Camera', a.camera_style], ['Narration', a.narration_format], ['Ending', a.ending], ['Your version', a.original_idea]].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v || '—')}</dd>`).join('')}</dl><p class="fine">By ${esc(a.by)} from ${esc(a.basis)} · confidence ${esc(a.confidence || '?')}</p>`; };
+  for (const v of items) if (v.analysis) showAnalysis($(`[data-id="${v.id}"] .analysis`), v.analysis);
+  $('#rq')?.addEventListener('submit', (e) => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); Object.assign(RADAR, { q: f.q.trim(), range: f.range, sort: f.sort, page: '' }); radarPage(); });
+  onClick = async (e) => {
+    const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a, cardEl = b.closest('[data-id]'), id = cardEl?.dataset.id;
+    if (a === 'tab') { RADAR.tab = b.dataset.v; RADAR.page = ''; return radarPage(); }
+    if (a === 'cat') { Object.assign(RADAR, { category: b.dataset.v, q: '', page: '' }); return radarPage(); }
+    if (a === 'page') { RADAR.page = b.dataset.v; return radarPage(); }
+    try {
+      if (a === 'save') { await api(`/api/radar/${id}/save`, 'POST', { category: RADAR.category }); b.outerHTML = '<button class="ghost small" data-a="unsave">Saved ✓</button>'; toast('Saved to Radar > Saved'); }
+      if (a === 'unsave') { await api(`/api/radar/${id}/save`, 'DELETE'); if (RADAR.tab === 'saved') return radarPage(); b.outerHTML = '<button class="small" data-a="save">Save</button>'; }
+      if (a === 'analyze') { b.disabled = true; b.textContent = 'Analysing…'; const r = await api(`/api/radar/${id}/analyze`, 'POST'); showAnalysis(cardEl.querySelector('.analysis'), r.analysis); b.disabled = false; b.textContent = 'Analysis'; }
+      if (a === 'create') { b.disabled = true; b.textContent = 'Writing your version…'; const p = await api(`/api/radar/${id}/create`, 'POST', {}); toast('Your own version is in the Video Maker'); location.hash = `#/p/${p.id}`; }
+    } catch (er) { toast(er.message); b.disabled = false; if (a === 'analyze') b.textContent = 'Analyze'; if (a === 'create') b.textContent = 'Create My Version'; }
   };
 }
 

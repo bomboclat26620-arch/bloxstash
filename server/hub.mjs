@@ -20,7 +20,9 @@ import { makeStorage } from './storage.mjs';
 import { makeGoogle } from './google.mjs';
 import { makeOwner, currentVersion } from './owner.mjs';
 import { skillPack, brief } from '../local-worker/story-writer.js';
-import { chat, testProvider, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
+import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
+import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
+import { radarBrief } from '../local-worker/radar-brief.js';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,6 +47,9 @@ const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KE
 const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
+let radar;
+// tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
+const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
 let db, auth, store, google, owner, storageProblem = null, migrationProblem = null;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
@@ -83,6 +88,8 @@ async function boot() {
   storageProblem = null;
   await store.init().catch((e) => { storageProblem = redact(e.message); console.error('storage init:', storageProblem); });
   owner = makeOwner({ db, auth, store, agentInfo });
+  for (const stmt of RADAR_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt); // new tables only
+  radar = makeRadar({ db, keyFor, chatFor });
   // schema changes are additive (an older release still runs) and the data is backed up first
   await stage('database', async () => {
     const cur = Number(JSON.parse((await db.one("SELECT v FROM meta WHERE k='schema_version'"))?.v || '1'));
@@ -159,6 +166,24 @@ async function keysView(u) {
 
 // ------------------------------------------------------------------ story writer (async run per project)
 const runs = new Map();
+/** one AI request with the member's own key (or the owner's shared key), first text provider that has one */
+async function chatFor(u, { system, user }) {
+  for (const id of Object.keys(TEXT_PROVIDERS)) {
+    const k = await keyFor(u, id); if (!k) continue;
+    try { return { text: await chat(id, { system, user, key: k.key, model: k.model || undefined, base: AI_TEST_BASE }), route: TEXT_PROVIDERS[id].name }; }
+    catch (e) { throw err(502, `${TEXT_PROVIDERS[id].name}: ${e.message}`.slice(0, 300)); }
+  }
+  throw err(409, 'Add an OpenAI, Groq, Gemini or Anthropic key in Connect AI first (or ask the owner to share one).');
+}
+const OTHER_PROVIDERS = { elevenlabs: { name: 'ElevenLabs', model: null, note: 'Voice (text to speech)' }, youtube: { name: 'YouTube Data API', model: null, note: 'Radar search (free key, 10,000 units a day)' } };
+async function testYouTube(key) {
+  const t = Date.now();
+  const r = await fetch(`${!VERCEL && process.env.BX_RADAR_TEST_API ? process.env.BX_RADAR_TEST_API : 'https://www.googleapis.com/youtube/v3'}/videoCategories?part=snippet&regionCode=US`, { headers: { 'X-goog-api-key': key }, signal: AbortSignal.timeout(15000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: e.cause?.code || e.name } }) }));
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { const m = String(b?.error?.message || r.status).replace(/AIza[\w-]{20,}/g, '[key]').slice(0, 200); return { state: 'failed', kind: r.status === 400 ? 'auth' : r.status === 403 ? 'forbidden' : r.status ? 'provider_error' : 'unreachable', detail: `HTTP ${r.status}: ${m}` }; }
+  return { state: 'connected', detail: `YouTube Data API reachable (${(b.items || []).length} categories)`, ms: Date.now() - t };
+}
+
 async function startWriter(u, p, action, via) {
   if (p.data.writer?.state === 'running' && runs.has(p.id)) throw err(409, 'The story writer is already running for this project.');
   const order = via && via !== 'auto' ? [via] : Object.keys(TEXT_PROVIDERS);
@@ -179,7 +204,7 @@ async function startWriter(u, p, action, via) {
   const work = (async () => {
     let result;
     try {
-      const text = await chat(pick.id, { system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), key: pick.key, model: pick.model || undefined, signal: ac.signal });
+      const text = await chat(pick.id, { base: AI_TEST_BASE, system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), key: pick.key, model: pick.model || undefined, signal: ac.signal });
       let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
       const script = String(json?.script || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
       if (script.split('\n').length < 8 || script.split(/\s+/).length < 120) throw Object.assign(new Error('The answer was not a usable script.'), { kind: 'invalid_response' });
@@ -228,7 +253,7 @@ async function authRoutes(req, res, url, u) {
   }
   if (p === '/auth/google/callback' && m === 'GET') {
     cookieList(res, `bx_g=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0${SECURE ? '; Secure' : ''}`);
-    try { const who = await google.callback(url, cookies(req).bx_g); setCookie(res, await auth.googleSignIn(who, ip, ua)); res.writeHead(302, { Location: '/#/videos', 'Cache-Control': 'no-store' }); return res.end(); }
+    try { const who = await google.callback(url, cookies(req).bx_g); setCookie(res, await auth.googleSignIn(who, ip, ua)); res.writeHead(302, { Location: '/#/home', 'Cache-Control': 'no-store' }); return res.end(); }
     catch (e) { if (!Number.isInteger(e.code)) console.error('google sign-in:', e); res.writeHead(302, { Location: `/#/signin-error/${encodeURIComponent(Number.isInteger(e.code) ? e.message : 'Google sign-in failed on the server.')}` }); return res.end(); }
   }
   if (p === '/auth/setup' && m === 'POST') { const b = await body(req); await auth.setupOwner(b, ip); setCookie(res, await auth.login(b, ip, ua)); return send(res, 200, { ok: true }); }
@@ -321,9 +346,54 @@ async function apiRoutes(req, res, url, u) {
     pr.data.script = v.script; pr.data.scriptSource = 'restore'; if (pr.status === 'story_approved') pr.status = 'draft';
     return send(res, 200, await view(u, await saveP(pr)));
   }
+  // ---- Radar (each member's saved references and analyses are private)
+  if (p === '/api/radar/categories') return send(res, 200, { categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) });
+  if (p === '/api/radar/search' && m === 'GET') return send(res, 200, await radar.search(u, Object.fromEntries(url.searchParams)));
+  if (p === '/api/radar/saved' && m === 'GET') return send(res, 200, { items: await radar.saved(u) });
+  if ((x = p.match(/^\/api\/radar\/([A-Za-z0-9_-]{11})\/(save|analyze|create)$/))) {
+    if (x[2] === 'save' && m === 'POST') return send(res, 200, await radar.save(u, x[1], await body(req)));
+    if (x[2] === 'save' && m === 'DELETE') { await radar.unsave(u, x[1]); return send(res, 200, { ok: true }); }
+    if (x[2] === 'analyze' && m === 'POST') return send(res, 200, await radar.analyzeVideo(u, x[1]));
+    if (x[2] === 'create' && m === 'POST') {
+      editor();
+      let r = await radar.row(u, x[1]); if (!r) throw err(404, 'Search for the video first.');
+      if (!r.analysis) r = await radar.analyzeVideo(u, x[1]);
+      const lib = await libSnapshot(), b = await body(req), bf = radarBrief(r, lib);
+      const a = r.analysis, id = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+      const castIds = (Array.isArray(b.castIds) && b.castIds.length ? b.castIds : bf.castIds.value).filter((c) => lib.characters.some((y) => y.id === c)).slice(0, 6);
+      const data = { title: STR(a.original_title || bf.title.value, 120), premise: STR(`${a.original_idea || bf.premise.value}`, 4000), format: r.category === 'world' ? 'In This World' : 'In This Town', tone: bf.tone.value, language: 'English',
+        castIds, worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : bf.worldId.value || lib.worlds[0]?.id || null, targetSeconds: clampTarget(b.targetSeconds || 55), script: '', scriptVersions: [], ownerName: u.name,
+        radarRef: { id: r.id, title: r.title, channel: r.channel, url: r.url }, brief: { genre: bf.genre, hook: { value: a.hook || bf.hook.value }, structure: { value: a.structure || bf.structure.value } } };
+      await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, 'private', JSON.stringify(data), 'draft', now(), now()]);
+      await startWriter(u, await loadP(id), 'generate').catch(() => {}); // a writer failure is saved on the project; the project stays
+      return send(res, 200, await view(u, await loadP(id)));
+    }
+  }
+  // ---- Home (real numbers for this member)
+  if (p === '/api/home' && m === 'GET') {
+    const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]);
+    const mine = rows.filter((r) => r.owner_id === u.id);
+    const list = await Promise.all(rows.slice(0, 8).map((r) => view(u, { ...r, data: JSON.parse(r.data) })));
+    const done = await db.q("SELECT p.id, p.data, f.created_at FROM files f JOIN projects p ON p.id=f.project_id WHERE f.name='captioned.mp4' AND (p.owner_id=$1 OR p.visibility='shared') ORDER BY f.created_at DESC LIMIT 6", [u.id]);
+    const keys = await keysView(u), lib = await libSnapshot();
+    const t0 = Date.now(); await db.one('SELECT 1 AS x'); const dbMs = Date.now() - t0;
+    let skills = { ok: false, files: 0 }; try { skills = { ok: true, files: skillPack().files.length }; } catch { /* reported */ }
+    const recentVideos = [];
+    for (const d of done) { if (recentVideos.some((v) => v.id === d.id)) continue; const pv = list.find((x) => x.id === d.id) || await view(u, await loadP(d.id)); recentVideos.push({ id: pv.id, title: pv.title, thumb: (pv.files['thumbnail.png'] || pv.files['sheet.jpg'])?.url || null, duration: pv.video?.duration || pv.durationCheck?.seconds || null, at: d.created_at, status: pv.status }); }
+    return send(res, 200, {
+      user: { name: u.name, role: u.role }, date: now(),
+      stats: { projects: mine.length, shared: rows.length - mine.length, videos: recentVideos.length ? (await db.one("SELECT COUNT(DISTINCT f.project_id) AS n FROM files f JOIN projects p ON p.id=f.project_id WHERE f.name='captioned.mp4' AND p.owner_id=$1", [u.id])).n * 1 : 0,
+        rendering: mine.filter((r) => ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(r.status)).length, stories: mine.filter((r) => JSON.parse(r.data).script).length,
+        characters: lib.characters.length, worlds: lib.worlds.length, radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
+        providers: Object.values(keys).filter((k) => k.status?.state === 'connected' || k.sharedByOwner).length },
+      recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
+      system: { database: { ok: true, ms: dbMs }, storage: { ok: !storageProblem, problem: storageProblem }, renderPc: await agentInfo(), skills,
+        ai: Object.entries(keys).filter(([k]) => TEXT_PROVIDERS[k]).map(([k, v]) => ({ id: k, name: TEXT_PROVIDERS[k].name, state: v.sharedByOwner ? 'shared by owner' : v.status?.state || 'saved, not tested' })) },
+    });
+  }
   // Connect AI (per person)
-  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model }])), canShare: u.role === 'owner' });
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)$/))) {
+  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, canShare: u.role === 'owner' });
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {
       const b = await body(req); const cur = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]);
@@ -336,9 +406,14 @@ async function apiRoutes(req, res, url, u) {
     }
     if (m === 'DELETE') { await db.q('DELETE FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]); return send(res, 200, { keys: await keysView(u) }); }
   }
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)\/test$/)) && m === 'POST') {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)\/models$/)) && m === 'GET') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
-    const r = await testProvider(x[1], k.model || undefined, null, k.key);
+    try { return send(res, 200, { models: (await listModels(x[1], null, k.key)).filter((mm) => mm.chat !== false).slice(0, 200) }); } catch (e) { throw err(502, e.message); }
+  }
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube)\/test$/)) && m === 'POST') {
+    const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
+    const t0 = Date.now();
+    const r = x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key)), ms: Date.now() - t0 };
     if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
     return send(res, 200, r);
   }

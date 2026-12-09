@@ -105,8 +105,8 @@ export async function testProvider(id, model, ns = null, directKey = null) {
 }
 
 /** models the key can use, from the provider's own model list */
-export async function listModels(id, ns = null) {
-  const key = keyOr(id, ns);
+export async function listModels(id, ns = null, directKey = null) {
+  const key = keyOr(id, ns, directKey);
   if (id === 'anthropic') { try { return (await anth.listModels(key)).map((m) => ({ ...m, chat: true })); } catch (e) { throw anthErr(e); } }
   if (id === 'gemini') {
     const r = await call(`${TEXT_PROVIDERS.gemini.base}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
