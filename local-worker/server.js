@@ -20,6 +20,7 @@ import { CLOUD, userOf, guard, canRead, canWrite, visibleLib, mergeLib } from '.
 import { requireSkills, verifyRequiredSkills, engineSettings, saveEngineSettings, readRecord, updateRecord, markLoaded } from './production.js';
 import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRoutes, recoverWriters } from './story-writer.js';
 import { setSecret, deleteSecret, publicProviders, updateMeta, useEnvReader } from './secrets.js';
+import { GET_KEY } from './data-apis.js';
 import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
 import * as radar from './radar.js';
@@ -188,7 +189,7 @@ route('POST', /^\/api\/ai\/generate$/, async (req) => {
     return { provider: TEXT_PROVIDERS[id].name, json: JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) };
   } catch (e) { throw httpErr(502, `${TEXT_PROVIDERS[id].name}: ${e.message}`); }
 });
-route('GET', /^\/api\/ai\/providers$/, async (req) => ({ ...publicProviders(req.user?.id || null), text: TEXT_PROVIDERS, routes: await writerRoutes(req.user?.id || null), canShare: !req.user || req.user.role === 'owner' }));
+route('GET', /^\/api\/ai\/providers$/, async (req) => ({ ...publicProviders(req.user?.id || null), text: TEXT_PROVIDERS, getKey: GET_KEY, routes: await writerRoutes(req.user?.id || null), canShare: !req.user || req.user.role === 'owner' }));
 route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
   if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider');
   const b = await json(req);

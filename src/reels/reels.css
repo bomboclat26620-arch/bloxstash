@@ -236,3 +236,5 @@ body.reels-mode #main { padding: 12px 16px 10px; }
 }
 .vm-center { overflow-y: auto; } .vm-center .vm-preview { min-height: 260px; }
 .vm-stages li.skipped > b { color: var(--muted); } .vm-stages li.skipped { opacity: .75; }
+.ca-saveall { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; } .ca-saveall .fine { flex: 1; min-width: 220px; }
+details.getkey { margin-top: 6px; } details.getkey summary { cursor: pointer; font-size: 12px; color: var(--muted); }

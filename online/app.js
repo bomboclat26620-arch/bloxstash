@@ -77,7 +77,8 @@ async function route() {
   clearInterval(timer);
   const h = location.hash.replace(/^#\//, '');
   const [tab, id] = h.split('/');
-  try { ME = { ...ME, ...(await api('/api/me')) }; } catch { return; }
+  // refreshed in the background (one round trip less before every page); a lost session still shows the sign-in screen
+  api('/api/me').then((m) => { if (ME) ME = { ...ME, ...m }; }).catch(() => {});
   if (tab === 'p' && id) return projectPage(id);
   if (tab === 'maker') return makerPage();
   if (tab === 'new') return newPage();
@@ -344,28 +345,45 @@ async function projectPage(id) {
 async function aiPage() {
   const d = await api('/api/keys');
   const card = ([id, pv]) => {
-    const k = d.keys[id] || {}; const st = k.status?.state;
+    const k = d.keys[id] || {}; const st = k.status?.state; const gk = d.getKey?.[id];
     const badgeH = k.sharedByOwner ? '<span class="badge ok">Shared by the owner</span>' : st === 'connected' ? '<span class="badge ok">Connected</span>' : st === 'failed' ? '<span class="badge bad">Failed</span>' : k.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not connected</span>';
+    const ph = k.last4 ? 'saved, ends in ' + esc(k.last4) : 'paste your key';
     return `<div class="card"><div class="story-head"><h3>${esc(pv.name)}</h3>${badgeH}</div>${pv.note ? `<p class="fine">${esc(pv.note)}</p>` : ''}
-    <label><span>API key</span><input data-k="${id}" type="password" autocomplete="off" placeholder="${k.last4 ? 'saved, ends in ' + esc(k.last4) : 'paste your key'}"></label>
+    ${pv.fields ? `<div class="form-2"><label><span>${esc(pv.fields[0])}</span><input data-k="${id}" type="password" autocomplete="off" placeholder="${k.saved ? 'saved (enter both to replace)' : 'client key'}"></label><label><span>${esc(pv.fields[1])}</span><input data-k2="${id}" type="password" autocomplete="off" placeholder="client secret"></label></div>`
+      : `<label><span>${pv.social ? 'Access token' : 'API key'}</span><input data-k="${id}" type="password" autocomplete="off" placeholder="${ph}"></label>`}
     ${pv.text ? `<label><span>Model</span><div class="row" style="flex-wrap:nowrap"><input data-m="${id}" list="ml-${id}" value="${esc(k.model || pv.model)}"><button class="ghost small" data-a="models" data-id="${id}" ${k.saved ? '' : 'disabled'} title="Load the models this key can use">Refresh models</button></div><datalist id="ml-${id}"></datalist></label>` : ''}
     ${d.canShare ? `<label class="row"><input type="checkbox" data-s="${id}" ${k.shared ? 'checked' : ''}> Share with members (they cannot see the key)</label>` : ''}
     ${k.status?.detail ? `<p class="fine">${esc(k.status.detail)}${k.status.ms ? ` · ${esc(k.status.ms)} ms` : ''}${k.status.at ? ` · tested ${esc(new Date(k.status.at).toLocaleString())}` : ''}</p>` : ''}
-    <div class="row" style="margin-top:8px"><button class="small" data-a="save" data-id="${id}">Save</button><button class="ghost small" data-a="test" data-id="${id}" ${k.saved ? '' : 'disabled'}>Test connection</button>${k.saved && !k.sharedByOwner ? `<button class="danger small" data-a="del" data-id="${id}">Delete key</button>` : ''}</div></div>`;
+    <div class="row" style="margin-top:8px"><button class="small" data-a="save" data-id="${id}">Save</button><button class="ghost small" data-a="test" data-id="${id}" ${k.saved ? '' : 'disabled'}>Test connection</button>${gk ? `<a class="btn ghost small" href="${esc(gk.url)}" target="_blank" rel="noopener noreferrer">Get key ↗</a>` : ''}${k.saved && !k.sharedByOwner ? `<button class="danger small" data-a="del" data-id="${id}">Delete key</button>` : ''}</div>
+    ${gk?.steps ? `<details class="getkey"><summary>How to get this key</summary><p class="fine">${esc(gk.steps)}</p></details>` : ''}</div>`;
   };
   const all = Object.entries(d.providers);
-  shell('ai', `<p class="fine">Keys are stored encrypted on the server and never sent back to any browser (the owner's included). "Connected" appears only after a real request to the provider succeeds.${d.canShare ? ' As owner you can share a key so members use it without seeing it.' : ''}</p>
+  shell('ai', `<div class="card row ca-saveall"><button data-a="saveall">Save all keys</button><span class="fine">Saves every key you typed on this page in one go. Keys are stored encrypted on the server under your account, so signing out and in again never deletes them, and they are never sent back to any browser (the owner's included). "Connected" appears only after a real request to the provider succeeds.${d.canShare ? ' As owner you can share a key so members use it without seeing it.' : ''}</span></div>
   <span class="eyebrow">Story writing</span><div class="grid">${all.filter(([, v]) => v.text).map(card).join('')}</div>
-  <span class="eyebrow" style="margin-top:6px">Voice and Radar</span><div class="grid">${all.filter(([, v]) => !v.text).map(card).join('')}</div>`);
+  <span class="eyebrow" style="margin-top:6px">Voice and Radar</span><div class="grid">${all.filter(([, v]) => !v.text && !v.social).map(card).join('')}</div>
+  <span class="eyebrow" style="margin-top:6px">Social data APIs</span><div class="grid">${all.filter(([, v]) => v.social).map(card).join('')}</div>`);
+  const typed = (id) => { const k1 = $(`[data-k="${id}"]`)?.value.trim() || '', k2 = $(`[data-k2="${id}"]`); return k2 ? (k1 && k2.value.trim() ? `${k1}:${k2.value.trim()}` : '') : k1; };
+  const bodyFor = (id) => ({ key: typed(id) || undefined, ...($(`[data-m="${id}"]`) ? { model: $(`[data-m="${id}"]`).value.trim() } : {}), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
   onClick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return; const id = b.dataset.id;
     try {
+      if (b.dataset.a === 'saveall') {
+        b.disabled = true; b.textContent = 'Saving…';
+        let n = 0; const errs = [];
+        for (const [pid] of all) {
+          if (d.keys[pid]?.sharedByOwner && !typed(pid)) continue;
+          if (!typed(pid) && !d.keys[pid]?.saved) continue; // nothing typed and nothing saved: skip
+          try { await api(`/api/keys/${pid}`, 'PUT', bodyFor(pid)); if (typed(pid)) n++; } catch (er) { errs.push(`${d.providers[pid].name}: ${er.message}`); }
+        }
+        toast(errs.length ? `Not saved: ${errs.join('; ')}` : n ? `Saved ${n} new key${n === 1 ? '' : 's'}. Press Test connection on each.` : 'Everything saved (no new keys were typed).');
+        return aiPage();
+      }
       if (b.dataset.a === 'models') { b.textContent = 'Loading…'; const r = await api(`/api/keys/${id}/models`); $(`#ml-${id}`).innerHTML = r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join(''); b.textContent = `${r.models.length} models`; toast(`${r.models.length} models available: pick one in the Model field, then Save`); return; }
-      if (b.dataset.a === 'save') await api(`/api/keys/${id}`, 'PUT', { key: $(`[data-k="${id}"]`).value.trim() || undefined, ...($(`[data-m="${id}"]`) ? { model: $(`[data-m="${id}"]`).value.trim() } : {}), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
+      if (b.dataset.a === 'save') { if ($(`[data-k2="${id}"]`) && $(`[data-k="${id}"]`).value.trim() && !typed(id)) return toast('Enter both the client key and the client secret.'); await api(`/api/keys/${id}`, 'PUT', bodyFor(id)); toast('Saved (encrypted). Now press Test connection.'); }
       if (b.dataset.a === 'test') { b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}${r.ms ? ` (${r.ms} ms)` : ''}` : `Not connected: ${r.detail}`); }
       if (b.dataset.a === 'del') { if (!confirm('Delete this key?')) return; await api(`/api/keys/${id}`, 'DELETE'); }
       aiPage();
-    } catch (er) { toast(er.message); if (b.dataset.a === 'models') b.textContent = 'Refresh models'; }
+    } catch (er) { toast(er.message); if (b.dataset.a === 'models') b.textContent = 'Refresh models'; if (b.dataset.a === 'saveall') { b.disabled = false; b.textContent = 'Save all keys'; } }
   };
 }
 

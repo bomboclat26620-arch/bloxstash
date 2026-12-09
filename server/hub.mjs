@@ -14,13 +14,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { openDb, migrate, migrateAdded, SCHEMA_VERSION } from './db.mjs';
+import { openDb, migrate, migrateAdded, SCHEMA_VERSION, SCHEMA as SCHEMA_TEXT } from './db.mjs';
 import { makeAuth, atLeast } from './auth.mjs';
 import { makeStorage } from './storage.mjs';
 import { makeGoogle } from './google.mjs';
 import { makeOwner, currentVersion } from './owner.mjs';
 import { skillPack, brief } from '../local-worker/story-writer.js';
 import { instructionPack } from '../local-worker/skill-pack.js';
+import { GET_KEY, DATA_APIS, testInstagram, testTikTok } from '../local-worker/data-apis.js';
+const DATA_TEST = !process.env.VERCEL && process.env.BX_DATA_TEST_BASE ? process.env.BX_DATA_TEST_BASE : null; // test-only stand-ins
 import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
 import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
@@ -53,7 +55,7 @@ const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code
 let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
-let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null;
+let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null, schemaHash = null, schemaFresh = false;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
 // Start-up runs on the first request and is retried on the next one if it failed (e.g. a wrong DATABASE_URL), so a
@@ -80,8 +82,12 @@ export function ready() {
 async function boot() {
   const stage = async (name, fn) => { try { return await fn(); } catch (e) { e.bootStep = name; throw e; } };
   await stage('database', async () => {
-    db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 1 : 4 });
-    await migrate(db);
+    db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 3 : 4 });
+    const all = [SCHEMA_TEXT, RADAR_SCHEMA, WORKSPACE_SCHEMA, SOCIAL_SCHEMA].join(';');
+    schemaHash = crypto.createHash('sha256').update(all).digest('hex').slice(0, 16);
+    let same = false; try { same = (await db.one("SELECT v FROM meta WHERE k='schema_hash'"))?.v === JSON.stringify(schemaHash); } catch { /* new database */ }
+    if (!same) await migrate(db);
+    schemaFresh = same;
   });
   // test-only Google endpoints (never on Vercel)
   const testUrls = !VERCEL && process.env.BX_GOOGLE_TEST_BASE ? { auth: `${process.env.BX_GOOGLE_TEST_BASE}/auth`, token: `${process.env.BX_GOOGLE_TEST_BASE}/token`, revoke: `${process.env.BX_GOOGLE_TEST_BASE}/revoke` } : null;
@@ -91,11 +97,11 @@ async function boot() {
   storageProblem = null;
   await store.init().catch((e) => { storageProblem = redact(e.message); console.error('storage init:', storageProblem); });
   owner = makeOwner({ db, auth, store, agentInfo });
-  for (const stmt of RADAR_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt); // new tables only
+  if (!schemaFresh) for (const stmt of RADAR_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt); // new tables only
   radar = makeRadar({ db, keyFor, chatFor });
-  for (const stmt of WORKSPACE_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  if (!schemaFresh) for (const stmt of WORKSPACE_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   ws = makeWorkspace({ db, libSnapshot, metaGet });
-  for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  if (!schemaFresh) for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   // test-only YouTube endpoints (never on Vercel)
   social = makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, testBase: !VERCEL && process.env.BX_YT_TEST_BASE ? process.env.BX_YT_TEST_BASE : null });
   // schema changes are additive (an older release still runs) and the data is backed up first
@@ -108,6 +114,7 @@ async function boot() {
       if (backedUp) { await migrateAdded(db); migrationProblem = null; }
     }
   });
+  if (!schemaFresh) await metaSet('schema_hash', schemaHash); // after every table exists
   await stage('database', async () => { if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`); });
 }
 
@@ -190,7 +197,7 @@ async function chatFor(u, { system, user }) {
   }
   throw err(409, 'Add an OpenAI, Groq, Gemini or Anthropic key in Connect AI first (or ask the owner to share one).');
 }
-const OTHER_PROVIDERS = { elevenlabs: { name: 'ElevenLabs', model: null, note: 'Voice (text to speech)' }, youtube: { name: 'YouTube Data API', model: null, note: 'Radar search (free key, 10,000 units a day)' } };
+const OTHER_PROVIDERS = { elevenlabs: { name: 'ElevenLabs', model: null, note: 'Voice (text to speech)' }, youtube: { name: 'YouTube Data API', model: null, note: 'Radar search (free key, 10,000 units a day)' }, ...Object.fromEntries(Object.entries(DATA_APIS).map(([k, v]) => [k, { name: v.name, model: null, note: v.note, social: true, fields: v.fields || null }])) };
 async function testYouTube(key) {
   const t = Date.now();
   const r = await fetch(`${!VERCEL && process.env.BX_RADAR_TEST_API ? process.env.BX_RADAR_TEST_API : 'https://www.googleapis.com/youtube/v3'}/videoCategories?part=snippet&regionCode=US`, { headers: { 'X-goog-api-key': key }, signal: AbortSignal.timeout(15000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: e.cause?.code || e.name } }) }));
@@ -330,7 +337,7 @@ async function apiRoutes(req, res, url, u) {
   const editor = () => { if (!atLeast(u.role, 'editor')) throw err(403, 'Viewers cannot change anything.'); };
   let x;
   if (p.startsWith('/api/owner/')) return ownerRoutes(req, res, p, m, u);
-  if (p === '/api/me') return send(res, 200, { prefs: await prefsGet(u), user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
+  if (p === '/api/me') { const [prefs, agent] = await Promise.all([prefsGet(u), agentInfo()]); return send(res, 200, { prefs, user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent, duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind }); }
   if (p === '/api/library') { const l = await libSnapshot(), vis = (x) => !x.ownerId || x.ownerId === u.id || x.shared; return send(res, 200, { characters: l.characters.filter(vis).map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.filter(vis).map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
   if (p === '/api/projects' && m === 'GET') { const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]); return send(res, 200, await Promise.all(rows.map((r) => view(u, { ...r, data: JSON.parse(r.data) })))); }
   if (p === '/api/projects' && m === 'POST') {
@@ -525,12 +532,11 @@ async function apiRoutes(req, res, url, u) {
   }
   // ---- Home (real numbers for this member)
   if (p === '/api/home' && m === 'GET') {
-    const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]);
+    const t0 = Date.now(); await db.one('SELECT 1 AS x'); const dbMs = Date.now() - t0;
+    const [rows, keys, lib, creatorNew, savedN, upcoming, notices] = await Promise.all([db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]), keysView(u), libSnapshot(), radar.newCount(u).catch(() => 0), db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id]), ws.upcoming(u), social.notices(u.id)]);
     const mine = rows.filter((r) => r.owner_id === u.id);
     const list = await Promise.all(rows.slice(0, 8).map((r) => view(u, { ...r, data: JSON.parse(r.data) })));
     const done = await db.q("SELECT p.id, p.data, f.created_at FROM files f JOIN projects p ON p.id=f.project_id WHERE f.name='captioned.mp4' AND (p.owner_id=$1 OR p.visibility='shared') ORDER BY f.created_at DESC LIMIT 6", [u.id]);
-    const keys = await keysView(u), lib = await libSnapshot();
-    const t0 = Date.now(); await db.one('SELECT 1 AS x'); const dbMs = Date.now() - t0;
     let skills = { ok: false, files: 0 }; try { skills = { ok: true, files: skillPack().files.length }; } catch { /* reported */ }
     const recentVideos = [];
     for (const d of done) { if (recentVideos.some((v) => v.id === d.id)) continue; const pv = list.find((x) => x.id === d.id) || await view(u, await loadP(d.id)); recentVideos.push({ id: pv.id, title: pv.title, thumb: (pv.files['thumbnail.png'] || pv.files['sheet.jpg'])?.url || null, duration: pv.video?.duration || pv.durationCheck?.seconds || null, at: d.created_at, status: pv.status }); }
@@ -538,22 +544,22 @@ async function apiRoutes(req, res, url, u) {
       user: { name: u.name, role: u.role }, date: now(),
       stats: { projects: mine.length, shared: rows.length - mine.length, videos: recentVideos.length ? (await db.one("SELECT COUNT(DISTINCT f.project_id) AS n FROM files f JOIN projects p ON p.id=f.project_id WHERE f.name='captioned.mp4' AND p.owner_id=$1", [u.id])).n * 1 : 0,
         rendering: mine.filter((r) => ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(r.status)).length, stories: mine.filter((r) => JSON.parse(r.data).script).length,
-        characters: lib.characters.length, worlds: lib.worlds.length, creatorNew: await radar.newCount(u).catch(() => 0), radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
+        characters: lib.characters.length, worlds: lib.worlds.length, creatorNew, radarSaved: Number(savedN.n),
         providers: Object.values(keys).filter((k) => k.status?.state === 'connected' || k.sharedByOwner).length },
-      upcoming: await ws.upcoming(u), notices: await social.notices(u.id), recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
+      upcoming, notices, recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
       system: { database: { ok: true, ms: dbMs }, storage: { ok: !storageProblem, problem: storageProblem }, renderPc: await agentInfo(), skills,
         ai: Object.entries(keys).filter(([k]) => TEXT_PROVIDERS[k]).map(([k, v]) => ({ id: k, name: TEXT_PROVIDERS[k].name, state: v.sharedByOwner ? 'shared by owner' : v.status?.state || 'saved, not tested' })) },
     });
   }
   // Connect AI (per person)
-  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, canShare: u.role === 'owner' });
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube)$/))) {
+  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {
       const b = await body(req); const cur = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]);
       if (!b.key && !cur) throw err(400, 'Type a key first.');
       if ('shared' in b && u.role !== 'owner') throw err(403, 'Only the owner can share a key.');
-      const secret = b.key ? enc(STR(b.key, 400).trim()) : cur.secret, last4 = b.key ? STR(b.key, 400).trim().slice(-4) : cur.last4;
+      const secret = b.key ? enc(STR(b.key, 600).trim()) : cur.secret, last4 = b.key ? STR(b.key, 600).trim().slice(-4) : cur.last4;
       await db.q('INSERT INTO user_keys(user_id,provider,secret,last4,model,shared,status,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (user_id,provider) DO UPDATE SET secret=excluded.secret, last4=excluded.last4, model=excluded.model, shared=excluded.shared, status=excluded.status, updated_at=excluded.updated_at',
         [u.id, x[1], secret, last4, STR(b.model, 80) || cur?.model || null, 'shared' in b ? (b.shared ? 1 : 0) : Number(cur?.shared || 0), b.key ? null : cur?.status || null, now()]);
       return send(res, 200, { keys: await keysView(u) });
@@ -564,10 +570,11 @@ async function apiRoutes(req, res, url, u) {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     try { return send(res, 200, { models: (await listModels(x[1], null, k.key)).filter((mm) => mm.chat !== false).slice(0, 200) }); } catch (e) { throw err(502, e.message); }
   }
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube)\/test$/)) && m === 'POST') {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)\/test$/)) && m === 'POST') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     const t0 = Date.now();
-    const r = x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key)), ms: Date.now() - t0 };
+    const social = async (fn) => { try { return { state: 'connected', ...(await fn()) }; } catch (e) { return { state: 'failed', kind: e.kind || 'provider_error', detail: e.message }; } };
+    const r = x[1] === 'instagram' ? await social(() => testInstagram(k.key, DATA_TEST ? DATA_TEST + '/ig' : undefined)) : x[1] === 'tiktok' ? await social(() => testTikTok(k.key, DATA_TEST ? DATA_TEST + '/tt' : undefined)) : x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key)), ms: Date.now() - t0 };
     if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
     return send(res, 200, r);
   }
@@ -639,7 +646,7 @@ export async function handler(req, res) {
   if (MISSING.length) return send(res, 503, { ok: false, error: `Server settings missing in Vercel > Settings > Environment Variables: ${MISSING.join(', ')}. Add them, then Redeploy.` });
   if (!(await ready())) return send(res, 503, { ok: false, error: `Server start-up failed at: ${bootFailure?.step}. ${bootFailure?.hint}`, cause: bootFailure?.cause });
   try {
-    if (url.pathname === '/healthz') return send(res, 200, { ok: !storageProblem && !migrationProblem, problems: [storageProblem && `Storage: ${storageProblem}`, migrationProblem].filter(Boolean), version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
+    if (url.pathname === '/healthz') { const t0 = Date.now(); await db.one('SELECT 1 AS x'); const dbMs = Date.now() - t0; return send(res, 200, { dbMs, serverRegion: process.env.VERCEL_REGION || 'local', dbRegion: (String(process.env.DATABASE_URL || '').match(/aws-\d+-([a-z]+-[a-z]+-\d)\./) || [])[1] || null, ok: !storageProblem && !migrationProblem, problems: [storageProblem && `Storage: ${storageProblem}`, migrationProblem].filter(Boolean), version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() }); }
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
     if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
     if (url.pathname === '/api/cron/tick') {

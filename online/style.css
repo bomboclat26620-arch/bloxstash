@@ -351,3 +351,6 @@ table.mini { width: 100%; font-size: 12px; border-collapse: collapse; } table.mi
 [data-theme="light"] .pj-card, [data-theme="light"] .skill-card, [data-theme="light"] .pj-dot { background: var(--item); color: #17151f; }
 [data-theme="light"] .pj-thumb { background: #e1dfeb; }
 [data-theme="light"] .vm-make { box-shadow: 0 -8px 30px rgba(23, 21, 31, 0.12); }
+.ca-saveall { align-items: center; gap: 12px; margin-bottom: 10px; }
+.ca-saveall .fine { flex: 1; min-width: 220px; }
+details.getkey { margin-top: 8px; } details.getkey summary { cursor: pointer; font-size: 12px; color: var(--muted); }

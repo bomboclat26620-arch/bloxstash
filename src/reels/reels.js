@@ -51,18 +51,20 @@ async function refresh(full) {
   try {
     if (full || !V.lib) [V.lib, V.status, V.projects, V.skills] = await Promise.all([api('/api/library'), api('/api/engine/status'), api('/api/video-projects'), api('/api/skills')]);
     else V.projects = await api('/api/video-projects');
-    if (full || !V.style) V.style = await api('/api/engine/style');
-    if (full || !V.eng) V.eng = await api('/api/engine/settings').catch((e) => { console.warn('engine settings', e); return null; });
-    if (full || !V.ai || V.aiStale) { V.ai = await api('/api/ai/providers').catch(() => null); V.aiStale = false; }
-    if (full || !V.pskills || V.pskillsStale) { V.pskills = await api('/api/skills/production').catch(() => V.pskills || null); V.pskillsStale = false; }
-    if (full || !V.music || V.musicStale) { V.music = await api('/api/music').catch(() => null); V.musicStale = false; }
+    const keep = (v) => Promise.resolve(v);
+    [V.style, V.eng, V.ai, V.pskills, V.music] = await Promise.all([
+      full || !V.style ? api('/api/engine/style') : keep(V.style),
+      full || !V.eng ? api('/api/engine/settings').catch((e) => { console.warn('engine settings', e); return null; }) : keep(V.eng),
+      full || !V.ai || V.aiStale ? api('/api/ai/providers').catch(() => null) : keep(V.ai),
+      full || !V.pskills || V.pskillsStale ? api('/api/skills/production').catch(() => V.pskills || null) : keep(V.pskills),
+      full || !V.music || V.musicStale ? api('/api/music').catch(() => null) : keep(V.music),
+    ]);
+    V.aiStale = false; V.pskillsStale = false; V.musicStale = false;
     const prevId = V.p?.id, wasWriting = V.p?.storyWriter?.state === 'running';
     if (V.projectId && !V.projects.some((p) => p.id === V.projectId)) V.projectId = null;
     if (!V.projectId && V.projects[0]) V.projectId = V.projects[0].id;
-    V.p = V.projectId ? await api(`/api/video-projects/${V.projectId}`) : null;
-    V.record = V.p ? await api(`/api/video-projects/${V.projectId}/production-record`).catch(() => null) : null;
     const fullWas = V.full?.state;
-    V.full = V.p ? await api(`/api/video-projects/${V.projectId}/full`).catch(() => null) : null;
+    [V.p, V.record, V.full] = V.projectId ? await Promise.all([api(`/api/video-projects/${V.projectId}`), api(`/api/video-projects/${V.projectId}/production-record`).catch(() => null), api(`/api/video-projects/${V.projectId}/full`).catch(() => null)]) : [null, null, null];
     if (fullWas && fullWas !== V.full?.state && V.full?.state === 'done') { V.ui.toast(`Full video ready: v${V.full.result?.version} saved to My Videos and the Download Center`); }
     if (fullWas === 'running' && V.full?.state === 'failed') V.ui.toast(`Generate Full Video stopped at "${V.full.error?.stage}": see the progress panel`);
     if (V.p && V.p.id !== prevId) { V.dirty = {}; restoreLocalDraft(); }

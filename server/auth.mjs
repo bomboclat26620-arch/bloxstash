@@ -52,10 +52,10 @@ export function makeAuth(db, { setupCode, ownerEmail = '', ownerName = '', googl
   }
   async function userFromToken(token) {
     if (!token) return null;
-    const s = await db.one('SELECT * FROM sessions WHERE id_hash=$1', [sha(token)]);
-    if (!s || s.expires_at < now()) return null;
-    const u = await db.one('SELECT * FROM users WHERE id=$1', [s.user_id]);
-    return u && !Number(u.disabled) ? pub(u) : null;
+    // one round trip (the database may be far from the server): session and user together
+    const u = await db.one('SELECT u.*, s.expires_at AS s_expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=$1', [sha(token)]);
+    if (!u || u.s_expires < now()) return null;
+    return !Number(u.disabled) ? pub(u) : null;
   }
   const logout = (token) => db.q('DELETE FROM sessions WHERE id_hash=$1', [sha(token || '')]);
 

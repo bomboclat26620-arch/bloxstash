@@ -3,6 +3,16 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.7.0 - 2026-12-10
+- Connect AI (PC app and website): "Save all keys" saves every typed key in one go; a Get key button and short steps
+  for every provider; keys stay saved per member (encrypted on the server / PC worker), so signing out and in again
+  never deletes them.
+- New: Instagram Data API (access token from your Meta app, checked against Instagram) and TikTok Data API (client
+  key + secret, checked with TikTok's client-credentials token).
+- Faster website: one database round trip for the signed-in user instead of two, parallel reads for Home and the
+  account check, table checks skipped on start-up unless the schema changed, pages no longer wait for an extra
+  account request; the health check reports database time and regions. PC Video Maker loads its settings in parallel.
+
 ## v1.6.0 - 2026-12-10
 - Production Skills per project (PC app and website): every installed skill is listed (including ones installed from
   GitHub), at least one, no maximum, order = priority; Save Skills (this project, with each skill's version), Select

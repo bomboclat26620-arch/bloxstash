@@ -16,7 +16,7 @@ export const TEXT_PROVIDERS = {
   gemini: { name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
   anthropic: { name: 'Anthropic API', base: 'https://api.anthropic.com', model: anth.ANTHROPIC.model },
 };
-export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube'];
+export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube', 'instagram', 'tiktok'];
 export const DEFAULT_DAILY_LIMIT = 100; // requests per provider per day (changeable in Connect AI); protects paid keys
 
 // SDK errors -> ProviderError with the same kinds and wording as the fetch-based providers
@@ -77,7 +77,10 @@ export async function testProvider(id, model, ns = null, directKey = null) {
   let result;
   try {
     const key = keyOr(id, ns, directKey);
-    if (id === 'youtube') {
+    if (id === 'instagram' || id === 'tiktok') {
+      const d = await import('./data-apis.js');
+      result = { state: 'connected', ...(id === 'instagram' ? await d.testInstagram(key) : await d.testTikTok(key)) };
+    } else if (id === 'youtube') {
       result = { state: 'connected', detail: await (await import('./radar.js')).testYouTubeKey(key) };
     } else if (id === 'elevenlabs') {
       const u = await call('https://api.elevenlabs.io/v1/user', { headers: { 'xi-api-key': key } });
