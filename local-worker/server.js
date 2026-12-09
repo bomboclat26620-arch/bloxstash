@@ -10,7 +10,8 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { ROOT, ENGINE, PROJECTS, projectDir, projectFile, library, saveLibrary, getProject, saveProject, listProjects, createProject, duplicateProject, readJSON, writeJSON, str, httpErr, now, scriptLines } from './projects.js';
 import { skills, setEnabled, install, checkUpdate } from './skill-manager.js';
-import { createJob, getJob, jobLog, control, recover, STEPS, PRESETS, envKey, PY, queueStats, checkpointAll } from './pipeline.js';
+import * as pskills from './skill-select.js';
+import { createJob, getJob, jobLog, control, recover, STEPS, PRESETS, envKey, PY, queueStats, checkpointAll, projectBusy } from './pipeline.js';
 import { listDownloads, getDownload, deleteDownload, streamZip, downloadSettings, saveDownloadSettings, registerVersion } from './downloads.js';
 import { autoPostRoutes, startScheduler } from './autopost/routes.js';
 import * as thumbs from './thumbnail.js';
@@ -71,6 +72,17 @@ const route = (m, re, fn) => routes.push({ m, re, fn });
 
 route('GET', /^\/api\/engine\/status$/, (req, m, q) => engineStatus(q.get('force') === '1'));
 route('GET', /^\/api\/skills$/, () => skills());
+// Production Skills: every installed skill Video Maker can select, the saved default selection, the three factory defaults
+route('GET', /^\/api\/skills\/production$/, () => ({ skills: pskills.selectable(), defaults: pskills.defaults(), factory: pskills.DEFAULT_SKILLS, engine: 'roblox-reels' }));
+route('PUT', /^\/api\/skills\/production\/defaults$/,async (req) => ({ defaults: pskills.saveDefaults((await json(req)).skills) }));
+/** a selection to save on a project: at least one, every skill installed and usable now; versions are kept with it */
+function projectSelection(list) {
+  const sel = pskills.cleanSelection(list);
+  if (!sel.length) throw httpErr(400, 'Select at least one production skill.');
+  const res = pskills.check(sel), bad = res.filter((x) => !x.ok);
+  if (bad.length) throw httpErr(409, `Not usable: ${bad.map((x) => `${x.name} (${x.problems.join(', ')})`).join('; ')}`);
+  return { skills: sel, versions: Object.fromEntries(res.map((x) => [x.name, x.commit || x.version || (x.skillMdSha ? `SKILL.md ${x.skillMdSha}` : null)])) };
+}
 // skill hub: any number of skills from GitHub (skill-hub.js)
 route('GET', /^\/api\/skills-hub$/, () => hub.list());
 // Skills manager: factory copy, staged changes + Save, Reset to Default Skills, GitHub search (skill-factory.js)
@@ -107,11 +119,14 @@ route('PUT', /^\/api\/library$/, async (req) => {
 route('GET', /^\/api\/video-projects$/, () => listProjects());
 // One production entry point for every page (Create, Video Maker, Remake, Radar, Feed): the roblox-reels engine.
 function newProduction(b, user = null) {
-  const verify = requireSkills(); // all three skills usable, or a repair message and no project
+  // the production skills come from the page (Video Maker, Create, Remake, Radar, Feed) or the saved default selection
+  const pick = projectSelection(Array.isArray(b.skills) && b.skills.length ? b.skills : pskills.defaults());
+  const verify = requireSkills({ skills: pick.skills }); // renderer + every selected skill usable, or a repair message and no project
   const set = engineSettings();
   const np = createProject({ ...b, preset: b.preset || set.defaultResolution });
   np.style = savedStyle(); // the project keeps the look it was made with (Video Maker can re-apply the saved style)
   if (user) { np.ownerId = user.id; np.ownerName = user.name; np.visibility = b.visibility === 'shared' ? 'shared' : 'private'; }
+  np.skills = pick.skills; np.skillVersions = pick.versions; np.skillsSavedAt = now();
   np.engine = { name: set.videoEngine, storySkill: set.storySkill, captionSkill: set.captionSkill, renderer: set.renderer, studio: false, settingsAt: now() };
   saveProject(np);
   updateRecord(np.id, (r) => { markLoaded(r, verify); r.entryPoint = str(b.source, 40) || 'video-maker'; r.settings = set; });
@@ -130,6 +145,17 @@ route('PUT', /^\/api\/engine\/settings$/, async (req) => engineSettings() && sav
 route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook', 'dialogue', 'scenes'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });
 route('GET', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => storyStatus(m[1]) || { state: 'none' });
 // cancel = stop the running request only; nothing in the project is removed
+// Delete = move the whole project folder to video-engine/trash (recoverable by moving it back); its Download Center
+// entries are removed from the list (the files travel with the folder). Never while a job uses it.
+route('DELETE', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
+  const p = getProject(m[1]);
+  if (projectBusy(p.id) || p.storyWriter?.state === 'running') throw httpErr(409, 'This project is rendering or writing right now. Cancel that first; nothing was deleted.');
+  const trash = path.join(ENGINE, 'trash'); fs.mkdirSync(trash, { recursive: true });
+  const to = path.join(trash, `${p.id}--${Date.now()}`);
+  for (const d of listDownloads(listProjects).filter((x) => x.projectId === p.id)) { try { deleteDownload(d.id, { deleteFiles: false }); } catch { /* not a registered entry */ } }
+  fs.renameSync(projectDir(p.id), to);
+  return { ok: true, movedTo: path.relative(ROOT, to).split(path.sep).join('/') };
+});
 route('DELETE', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => cancelStoryWriter(m[1]));
 // story versions: every version is kept; restoring saves the current script as a version first
 route('POST', /^\/api\/video-projects\/([\w-]+)\/versions$/, async (req, m) => {
@@ -236,6 +262,7 @@ route('PUT', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
   const b = await json(req);
   const p = getProject(m[1]); // loaded after the body: a story-writer save made meanwhile is not overwritten
   const lib = library();
+  if ('skills' in b) { const pick = projectSelection(b.skills); p.skills = pick.skills; p.skillVersions = pick.versions; p.skillsSavedAt = now(); }
   // no manual "ending" any more: the story writer decides the conclusion (an old project's saved ending stays in its file, unused)
   for (const k of ['title', 'premise', 'tone', 'language']) if (k in b) { const v = str(b[k], k === 'premise' ? 4000 : 120); if (v !== p[k] && p.fieldOrigin?.[k]) p.fieldOrigin[k] = 'edited'; p[k] = v; }
   if (b.brief && typeof b.brief === 'object') {

@@ -45,9 +45,9 @@ const num = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.i
 const zoneOk = (z) => { if (typeof z !== 'string' || !z) return false; try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; } };
 // ---- time zones (same maths as the website's calendar)
 const zparts = (d, zone) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).filter((p) => p.type !== 'literal').map((p) => [p.type, p.value]));
-const zday = (d, zone) => { const p = zparts(d, zone); return `${p.year}-${p.month}-${p.day}`; };
-const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-function zonedToUtc(ymd, hm, zone) { const [Y, M, D] = ymd.split('-').map(Number), [h, mi] = hm.split(':').map(Number); const want = Date.UTC(Y, M - 1, D, h, mi); let g = want; for (let i = 0; i < 2; i++) { const p = zparts(new Date(g), zone); g += want - Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute); } return g; }
+export const zday = (d, zone) => { const p = zparts(d, zone); return `${p.year}-${p.month}-${p.day}`; };
+export const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export function zonedToUtc(ymd, hm, zone) { const [Y, M, D] = ymd.split('-').map(Number), [h, mi] = hm.split(':').map(Number); const want = Date.UTC(Y, M - 1, D, h, mi); let g = want; for (let i = 0; i < 2; i++) { const p = zparts(new Date(g), zone); g += want - Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute); } return g; }
 
 export function cleanRules(r = {}, base = DEFAULT_RULES) {
   const o = { ...DEFAULT_RULES, ...base };
@@ -199,7 +199,9 @@ export function makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, tes
 
   /** the render PC finished a final video: follow the owner's approval mode (Part 13) */
   async function videoReady(pr, version, jobId) {
-    const userId = pr.owner_id, rules = await rulesOf(userId), videoKey = `${pr.id}@v${version}`;
+    const userId = pr.owner_id, videoKey = `${pr.id}@v${version}`, rules = await rulesOf(userId);
+    // a batch can name its own platforms for its videos
+    if (Array.isArray(pr.data.postPlatforms) && pr.data.postPlatforms.length) rules.platforms = pr.data.postPlatforms.filter((x) => PLATFORMS[x]);
     if (!rules.platforms.length) return;
     if (await db.one('SELECT 1 AS x FROM post_offers WHERE project_id=$1 AND video_key=$2', [pr.id, videoKey])) return;
     if (rules.mode === 'A') {

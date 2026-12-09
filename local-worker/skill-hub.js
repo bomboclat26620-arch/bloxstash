@@ -18,7 +18,7 @@ const REPOS = path.join(ROOT, '.cache', 'skill-repos');
 const REG = path.join(ROOT, 'video-engine', 'skills-registry.json');
 export const MANDATORY = ['roblox-reels', 'roblox-in-this-town', 'captions'];
 const LIMITS = { files: 400, bytes: 25 * 1024 * 1024, depth: 8 };
-fs.mkdirSync(REPOS, { recursive: true });
+try { fs.mkdirSync(REPOS, { recursive: true }); } catch { /* read-only disk (the website on Vercel): repositories are only used on the PC */ }
 
 const reg = () => readJSON(REG, { skills: {} });
 const saveReg = (r) => writeJSON(REG, r);

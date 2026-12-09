@@ -13,6 +13,8 @@ import { musicProfile, musicFilePath, cleanMusic } from './music.js';
 import { cleanStyle, savedStyle, characterStyle } from './style.js';
 import { getSecret } from './secrets.js';
 import { requireSkills, verifyRequiredSkills, updateRecord, markLoaded, markUsed } from './production.js';
+import { projectSkills } from './skill-select.js';
+const wantsCaptions = (p) => projectSkills(p).includes('captions'); // captions are burned in only when the captions skill is selected
 import { DURATION, framesFor, checkSeconds, fitAdvice, clampTarget, DurationError } from './duration.js';
 
 // GPU path on this PC (ANGLE); a server without a GPU renders with SwiftShader (software WebGL), set by RENDER_GL
@@ -70,7 +72,7 @@ export function createJob(projectId, what, opts = {}) {
   const p = getProject(projectId);
   const steps = what === 'preview' ? PREVIEW : what === 'final' ? FINAL : what === 'all' ? STEPS : Array.isArray(what) ? what.filter((s) => STEPS.includes(s)) : null;
   if (!steps?.length) throw httpErr(400, 'unknown job type');
-  requireSkills(); // roblox-reels, roblox-in-this-town and captions must be installed and usable; never another engine
+  requireSkills(p); // the renderer (roblox-reels) and every skill this project selected must be usable; never another engine
   if (p.stages?.script_approved?.state !== 'done') throw httpErr(409, 'Approve the story first: nothing is produced before story approval.');
   if (!opts.oneClick && steps.some((s) => FINAL.includes(s)) && p.stages?.stills_approved?.state !== 'done') throw httpErr(409, 'Approve the still previews first: the full render starts only after the visual direction is approved.');
   if ([...jobs.values()].some((j) => j.projectId === projectId && ['queued', 'running'].includes(j.state))) throw httpErr(409, 'This project already has a job running.');
@@ -144,11 +146,11 @@ export function syncEngine(dir) {
 async function run(job) {
   job.state = 'running'; job.startedAt = job.startedAt || now(); job.progress.done = 0; persist(job);
   const dir = projectDir(job.projectId);
-  const verify = verifyRequiredSkills();
+  const verify = verifyRequiredSkills(getProject(job.projectId)); // the project's selection as it is when the job starts
   updateRecord(job.projectId, (r) => { markLoaded(r, verify); r.template = 'video-engine/templates/bloxstash-town'; r.jobs = [...(r.jobs || []).filter((j) => j.id !== job.id), { id: job.id, steps: job.steps, state: 'running', at: now() }].slice(-20); });
   job.scripts = [];
   try {
-    if (!verify.ok) throw new Error(`a required skill is not usable: ${verify.skills.filter((x) => !x.ok).map((x) => `${x.name} (${x.problems.join(', ')})`).join('; ')}. Repair it on the Skills page.`);
+    if (!verify.ok) throw new Error(`a selected skill or the renderer is not usable: ${verify.skills.filter((x) => !x.ok).map((x) => `${x.name} (${x.problems.join(', ')})`).join('; ')}. Repair it on the Skills page.`);
     for (const s of job.steps) {
       const p = getProject(job.projectId);
       if (p.stages?.[s]?.state === 'done' && p.stages[s].job === job.id) { job.progress.done++; continue; } // resumed job: skip finished steps
@@ -200,7 +202,8 @@ function recordStep(job, s, extra, p) {
     if (s === 'sound') markUsed(r, RR, { what: 'sound mix', how: 'synth SFX + ducked music, -14 LUFS (scripts/mix.py as py/mix_project.py)', evidence: extra.music ? 'user music' : 'no music file', scripts: ran });
     if (s === 'frames') { markUsed(r, RR, { what: '3D render', how: `remotion render --sequence --gl=${extra.gl} (three.js scene, template bloxstash-town)`, evidence: `${extra.frames} frames, ${extra.preset}` }); r.renderCommand = `remotion render src/index.ts BxStory out/frames --sequence --image-format=jpeg --gl=${extra.gl} --props=out/frames/.render-props.json`; }
     if (s === 'encode') markUsed(r, RR, { what: 'encode', how: 'ffmpeg x264 crf 16 + AAC (build.sh fallback path)', evidence: extra.clean });
-    if (s === 'captions') markUsed(r, CAP, { what: 'captions', how: `.claude/skills/roblox-reels/scripts/captions.py with the captions skill look: centre of capitals at ${p.captions.y * 100} % height, ${p.captions.size * 100} % size, max ${p.captions.maxWords} words, max width ${p.captions.maxWidth}; Shorts safe-zone check; green + ProRes alpha clips`, evidence: `${extra.count || '?'} captions; ${extra.reach || ''}`, scripts: ran });
+    if (s === 'captions' && extra.skipped) r.warnings = [...(r.warnings || []).filter((w) => !w.startsWith('captions skipped')), 'captions skipped: the captions skill is not selected'].slice(-30);
+    else if (s === 'captions') markUsed(r, CAP, { what: 'captions', how: `.claude/skills/roblox-reels/scripts/captions.py with the captions skill look: centre of capitals at ${p.captions.y * 100} % height, ${p.captions.size * 100} % size, max ${p.captions.maxWords} words, max width ${p.captions.maxWidth}; Shorts safe-zone check; green + ProRes alpha clips`, evidence: `${extra.count || '?'} captions; ${extra.reach || ''}`, scripts: ran });
     if (s === 'qa') { markUsed(r, RR, { what: 'quality check', how: '.claude/skills/roblox-reels/scripts/short_qa.py + length/caption checks', evidence: extra.passed ? 'passed' : 'failed', scripts: ran }); r.qa = { passed: !!extra.passed, warnings: extra.warnings, version: extra.version }; r.exported = extra.download ? { downloadId: extra.download, folder: `video-engine/projects/${job.projectId}/out/final/v${extra.version}` } : null; }
   });
 }
@@ -377,6 +380,13 @@ const STEP_FN = {
     const plan = readJSON(path.join(dir, 'src', 'bx', 'plan.json'), null);
     const v = getProject(job.projectId).pendingVersion;
     const vdir = path.join(dir, 'out', 'final', `v${v}`);
+    if (!wantsCaptions(p)) {
+      // the captions skill is not selected: no captions are made; the final MP4 is the clean render (same file slot)
+      fs.copyFileSync(path.join(vdir, 'clean.mp4'), path.join(vdir, 'captioned.mp4'));
+      for (const f of ['captions.json', 'captions_green.mp4', 'captions_alpha.mov']) fs.rmSync(path.join(vdir, f), { force: true });
+      log(job, 'captions skipped: the captions skill is not selected for this project (final MP4 has no captions)');
+      return { skipped: true, burned: false, captioned: `out/final/v${v}/captioned.mp4` };
+    }
     const pre = PRESETS[p.output.preset];
     const cdir = path.join(dir, 'out', 'captions');
     fs.mkdirSync(cdir, { recursive: true });
@@ -429,6 +439,7 @@ const STEP_FN = {
     const noOutline = plan.style?.outline === 0 && plan.style?.material === 'polished' && /characterOutlines: false/.test(kitSrc) && /export const ink = \(m: THREE\.Mesh[^)]*\) => m;/.test(kitSrc);
     add('visual', 'No black character outlines', noOutline, noOutline ? 'locked no-outline renderer (outline 0, polished materials)' : `outline ${plan.style?.outline}, material ${plan.style?.material}, renderer ${/characterOutlines: false/.test(kitSrc) ? 'locked' : 'OLD COPY'}`);
     const capt = p.stages?.captions;
+    if (wantsCaptions(p)) {
     add('captions', 'Safe zone', !!capt && capt.state !== 'failed', capt?.reach || '');
     const words = readJSON(path.join(dir, 'story', 'voice', 'words.json'), []);
     const caps = readJSON(path.join(vdir, 'captions.json'), []);
@@ -436,12 +447,13 @@ const STEP_FN = {
     const spoken = words.map((w) => w.w.replace(/[^A-Za-z0-9']/g, '').toLowerCase());
     add('captions', 'Every spoken word captioned once, in order', capWords.join(' ') === spoken.join(' '), `${capWords.length} caption words, ${spoken.length} spoken`);
     add('captions', 'Captions timed to the voice', caps.every((c, i) => !i || c.in >= caps[i - 1].in) && caps.length > 0, `${caps.length} captions`);
+    } else add('captions', 'Captions', true, 'not made: the captions skill is not selected for this project', false);
     const fails = checks.filter((c) => c.status === 'fail');
     const qa = { version: v, at: now(), passed: fails.length === 0, checks, report: report.slice(0, 8000), sheets: fs.readdirSync(qdir).filter((f) => f.startsWith('sheet_')).map((f) => `out/qa/v${v}/${f}`) };
     writeJSON(path.join(vdir, 'qa.json'), qa);
     fs.writeFileSync(path.join(vdir, 'qa-report.md'), report);
     const fresh = getProject(job.projectId);
-    fresh.versions = [...(fresh.versions || []), { v, at: now(), preset: p.output.preset, passed: qa.passed, captioned: `out/final/v${v}/captioned.mp4`, clean: `out/final/v${v}/clean.mp4`, seconds: +(plan.totalFrames / plan.fps).toFixed(2) }];
+    fresh.versions = [...(fresh.versions || []), { v, at: now(), preset: p.output.preset, passed: qa.passed, captioned: `out/final/v${v}/captioned.mp4`, captionsBurned: wantsCaptions(p), skills: projectSkills(p), clean: `out/final/v${v}/clean.mp4`, seconds: +(plan.totalFrames / plan.fps).toFixed(2) }];
     fresh.status = qa.passed ? 'rendered' : 'qa-failed';
     delete fresh.pendingVersion;
     saveProject(fresh);
@@ -499,6 +511,8 @@ export function recover() {
 }
 
 // Queue numbers for the worker health/status endpoints (read from the live job map and the jobs.json files).
+/** true while this project has a queued, running or paused job (it must not be moved away then) */
+export const projectBusy = (projectId) => [...jobs.values()].some((j) => j.projectId === projectId && ['queued', 'running', 'paused'].includes(j.state));
 export function queueStats() {
   const all = new Map();
   for (const d of fs.readdirSync(path.join(ENGINE, 'projects'))) for (const j of readJSON(path.join(ENGINE, 'projects', d, 'logs', 'jobs.json'), [])) all.set(j.id, j);

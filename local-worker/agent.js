@@ -61,7 +61,7 @@ async function runJob({ job, project, library }) {
   const map = readJSON(MAP, {});
   let localId = map[project.id];
   if (!localId || !fs.existsSync(projectDir(localId))) {
-    const np = await worker('POST', '/api/video-projects', { title: project.title, premise: project.premise, format: project.format === 'In This World' ? 'world' : 'town', castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, source: 'online' });
+    const np = await worker('POST', '/api/video-projects', { title: project.title, premise: project.premise, format: project.format === 'In This World' ? 'world' : 'town', castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, source: 'online', ...(project.skills?.length ? { skills: project.skills } : {}) });
     localId = np.id; map[project.id] = localId; writeJSON(MAP, map);
   }
   log(`${job.kind} for "${project.title}" (local project ${localId})`);
@@ -74,7 +74,7 @@ async function runJob({ job, project, library }) {
   const fail = async (stage, message) => { const p = readJSON(path.join(projectDir(localId), 'project.json'), {}); await hub('/agent/fail', { jobId: job.id, stage, error: message, durationCheck: p.durationCheck }); log('failed:', message); };
   try {
     if (job.kind === 'preview') {
-      if (!adopt) await worker('PUT', `/api/video-projects/${localId}`, { title: project.title, premise: project.premise, castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, script: project.script });
+      if (!adopt) await worker('PUT', `/api/video-projects/${localId}`, { title: project.title, premise: project.premise, castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, script: project.script, ...(project.skills?.length ? { skills: project.skills } : {}) });
       if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'script' });
       const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'preview' });
       const j = await follow(job.id, lj.id);
@@ -85,6 +85,7 @@ async function runJob({ job, project, library }) {
       await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck });
       log('stills uploaded; waiting for approval online');
     } else {
+      if (!adopt && project.skills?.length) await worker('PUT', `/api/video-projects/${localId}`, { skills: project.skills }); // the website's current selection
       if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'stills' });
       const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'final' });
       const j = await follow(job.id, lj.id);
@@ -96,6 +97,9 @@ async function runJob({ job, project, library }) {
       const want = [['captioned.mp4', 'video/mp4'], ['clean.mp4', 'video/mp4'], ['thumbnail.png', 'image/png'], ['captions.srt', 'application/x-subrip'], ['captions.json', 'application/json'], ['qa.json', 'application/json']];
       const files = [];
       for (const [n, t] of want) if (fs.existsSync(path.join(vd, n))) files.push(await upload(job.id, n, path.join(vd, n), t));
+      // the skill usage record of this project, from execution (selected / loaded skills, versions, scripts run)
+      const rec = path.join(projectDir(localId), 'out', 'production-record.json');
+      if (fs.existsSync(rec)) files.push(await upload(job.id, 'production-record.json', rec, 'application/json'));
       const dl = await worker('GET', `/api/downloads/${localId}--v${v.v}`).catch(() => null);
       const qa = readJSON(path.join(vd, 'qa.json'), {});
       await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck, qa: { passed: qa.passed, warnings: (qa.checks || []).filter((c) => c.status === 'warn').length }, video: dl ? { duration: dl.duration, width: dl.width, height: dl.height, fps: dl.fps, size: dl.size } : { duration: v.seconds } });

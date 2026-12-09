@@ -50,11 +50,19 @@ Do not create a second video-generation architecture.
 - Every entry point (Create, Video Maker, Remake, Radar "create my version", Feed "create similar") calls the worker:
   `POST /api/engine/produce` or `POST /api/video-projects` (`local-worker/server.js` -> `newProduction`).
   The old in-browser studio (`src/studio/`) no longer makes videos.
-- `local-worker/production.js` (RobloxReelsProductionEngine): `requireSkills()` checks the three skills on disk before
-  any project or job; `engineSettings()` holds the persistent settings; the production record.
-- `local-worker/story-writer.js`: story writing runs the Claude Code CLI headless (`claude -p`) in this folder with
-  the Skill and Read tools; the CLI's event stream is the evidence of which skills and references were loaded. A script
-  without roblox-in-this-town evidence is rejected.
+- Production Skills per project (v1.6): each project stores `skills` (installed skill names, at least one, no maximum,
+  order = priority) with their versions; new projects take the saved default (`video-engine/skill-defaults.json`, the
+  three skills unless changed). `local-worker/skill-select.js` lists/validates selectable skills;
+  `local-worker/skill-pack.js` builds the instructions for one task (story / scenes / fit) from exactly the selected
+  skills within a size budget (Groq 16k chars; cuts and omissions are recorded); the website uses the same builder.
+  roblox-reels is always the renderer whatever is selected; `captions.py` runs only when `captions` is selected.
+- `local-worker/production.js` (RobloxReelsProductionEngine): `requireSkills(p)` checks the renderer's files plus every
+  skill the project selected before any project, story or job (a missing one stops it, the project is kept);
+  `engineSettings()` holds the persistent settings; the production record (`selectedSkills`, `loadedSkills`,
+  `skillVersions`, per-skill uses, `scriptsExecuted`, `engine`, `renderEngine`, `templateUsed`).
+- `local-worker/story-writer.js`: story writing with a Connect AI provider or the Claude Code CLI headless (`claude -p`)
+  in this folder with the Skill and Read tools; the CLI's event stream is the evidence of which skills and references
+  were loaded. A CLI answer without evidence of every selected story skill is rejected.
 - `local-worker/pipeline.js`: the roblox-reels `scripts/build.sh` chain as worker steps
   (voice -> words -> plan -> stills -> sound -> frames -> encode -> captions -> QA -> Download Center -> automatic
   best-moment thumbnail from the clean MP4, `local-worker/thumbnail.js` + `py/thumbs.py`; a thumbnail failure never

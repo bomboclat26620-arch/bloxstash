@@ -19,7 +19,8 @@ import { makeAuth, atLeast } from './auth.mjs';
 import { makeStorage } from './storage.mjs';
 import { makeGoogle } from './google.mjs';
 import { makeOwner, currentVersion } from './owner.mjs';
-import { skillPack, packFor, brief } from '../local-worker/story-writer.js';
+import { skillPack, brief } from '../local-worker/story-writer.js';
+import { instructionPack } from '../local-worker/skill-pack.js';
 import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
 import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
@@ -214,8 +215,12 @@ async function startWriter(u, p, action, via) {
   runs.set(p.id, { runId, ac });
   const lib = await libSnapshot();
   const selected = skillSelection(p.data.skills);
-  const files = packFor(pick.id, action).filter((x) => selected.includes(x.split('/')[0]));
-  const pack = skillPack(files);
+  // every selected skill must be readable here; a skill installed only on the render PC is never silently skipped
+  const notHere = selected.filter((n) => !fs.existsSync(path.join(ROOT, '.claude', 'skills', n, 'SKILL.md')));
+  const pack = notHere.length ? null : instructionPack(selected, action === 'fit' ? 'fit' : 'story', pick.id);
+  const stop = notHere.length ? `Selected skill${notHere.length > 1 ? 's' : ''} ${notHere.join(', ')} ${notHere.length > 1 ? 'are' : 'is'} installed on the render PC only, so the website cannot read ${notHere.length > 1 ? 'their' : 'its'} instructions to write the story. Write this story in the PC app's Video Maker, or remove ${notHere.length > 1 ? 'them' : 'it'} from Production Skills. Your project is unchanged.`
+    : !pack.skills.length ? `None of the selected skills (${selected.join(', ')}) gives story-writing instructions (${pack.skipped.map((x) => `${x.name}: ${x.why}`).join('; ')}). Add a story skill such as roblox-in-this-town.` : null;
+  if (stop) { p.data.writer = { state: 'failed', action, at: now(), finishedAt: now(), diagnostic: { kind: 'skills_missing', cause: 'A selected production skill cannot be used here', details: stop, possibleCauses: [], actions: ['Open Production Skills'] } }; runs.delete(p.id); return saveP(p); }
   const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
   const work = (async () => {
     let result;
@@ -232,7 +237,7 @@ async function startWriter(u, p, action, via) {
     if (fresh.data.writer?.runId !== runId || fresh.data.writer?.state !== 'running') return; // cancelled (saved state) or superseded
     if (result.ok) {
       if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
-      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, files: pack.files, at: now() }, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
+      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, used: pack.skills, files: pack.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts, at: now() }, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
       if (['story_approved'].includes(fresh.status)) fresh.status = 'draft';
     } else fresh.data.writer = { state: 'failed', action, route: pick.id, finishedAt: now(), diagnostic: { kind: result.kind, cause: causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
     await saveP(fresh).catch(() => {});
@@ -370,7 +375,7 @@ async function apiRoutes(req, res, url, u) {
       return send(res, 200, { deleted: pr.id });
     }
   }
-  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/(write|cancel-write|approve-story|approve-stills|cancel-render|save-version)$/)) && m === 'POST') {
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/(write|cancel-write|approve-story|approve-stills|cancel-render|save-version|duplicate|retry)$/)) && m === 'POST') {
     editor(); const b = await body(req); const pr = await getP(u, x[1], true); const a = x[2];
     if (a === 'write') { await startWriter(u, pr, ['generate', 'rewrite', 'hook', 'fit'].includes(b.action) ? b.action : 'generate', b.via); return send(res, 200, await view(u, await loadP(pr.id))); }
     if (a === 'cancel-write') { runs.get(pr.id)?.ac.abort(); runs.delete(pr.id); /* serverless: the saved "cancelled" state stops the run from writing */ if (pr.data.writer?.state === 'running') { pr.data.writer = { ...pr.data.writer, state: 'cancelled', finishedAt: now() }; await saveP(pr); } return send(res, 200, await view(u, pr)); }
@@ -383,6 +388,22 @@ async function apiRoutes(req, res, url, u) {
       return send(res, 200, await view(u, pr));
     }
     if (a === 'approve-stills') { if (pr.status !== 'stills_ready') throw err(409, 'There are no preview stills waiting for approval.'); pr.status = 'queued_final'; await saveP(pr); await queueJob(u, pr, 'final'); return send(res, 200, await view(u, pr)); }
+    if (a === 'duplicate') {
+      // a new private draft with the same story, settings and skills (no videos, no render history)
+      const id2 = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+      const d = JSON.parse(JSON.stringify(pr.data)); Object.assign(d, { title: STR(`${pr.data.title} copy`, 120), writer: null, lastError: null, video: null, qa: null, durationCheck: null, ownerName: u.name });
+      await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id2, u.id, 'private', JSON.stringify(d), 'draft', now(), now()]);
+      return send(res, 200, await view(u, await loadP(id2)));
+    }
+    if (a === 'retry') {
+      // the stage that failed runs again (preview or final), with the same story and settings
+      if (pr.status !== 'failed') throw err(409, 'Nothing failed: there is no stage to retry.');
+      const last = await db.one('SELECT kind FROM jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1', [pr.id]);
+      if (!last) throw err(409, 'The failure was before rendering (story stage): fix the story and approve it again.');
+      await queueJob(u, pr, last.kind); // first: a full queue (429) leaves the project as it was
+      pr.status = last.kind === 'final' ? 'queued_final' : 'queued_preview'; pr.data.lastError = null; await saveP(pr);
+      return send(res, 200, await view(u, pr));
+    }
     if (a === 'cancel-render') { await db.q("UPDATE jobs SET state='cancelled', updated_at=$1 WHERE project_id=$2 AND state IN ('queued','running')", [now(), pr.id]); pr.status = 'cancelled'; await saveP(pr); return send(res, 200, await view(u, pr)); }
   }
   if ((x = p.match(/^\/api\/projects\/([\w-]+)\/versions\/(\d+)\/restore$/)) && m === 'POST') {

@@ -296,3 +296,58 @@ td select { padding: 6px 8px; width: auto; }
 .chart .lbl { fill: var(--muted); font-size: 11px; }
 [data-theme="light"] .mode-opt.on { background: rgba(124, 58, 237, 0.06); }
 [data-theme="light"] .chart .line { stroke: var(--purple); } [data-theme="light"] .chart .dot { fill: var(--purple); }
+
+/* ---- Video Maker workspace (v1.6): Projects panel with its own scroll, tabbed editor, Make the Video */
+.vm-body { grid-template-columns: 250px minmax(0, 1fr); }
+.vm-body.proj-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
+.vm-left { max-height: calc(100vh - 100px); overflow: hidden; }
+.vm-left.collapsed { align-items: center; padding: 8px 0; gap: 8px; }
+.pj-tools { display: grid; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.pj-tools input, .pj-tools select { min-width: 0; width: 100%; }
+.pj-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: grid; gap: 6px; align-content: start; }
+.pj-card { position: relative; border-radius: 11px; background: var(--item); border: 1px solid transparent; }
+.pj-card.on { border-color: var(--purple); background: rgba(124, 58, 237, 0.1); }
+.pj-main { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 9px; padding: 7px; color: inherit; text-decoration: none; }
+.pj-thumb { position: relative; width: 40px; height: 56px; border-radius: 7px; background: #26263a; overflow: hidden; display: grid; place-items: center; }
+.pj-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.pj-thumb i { font-style: normal; font-weight: 800; color: var(--muted); }
+.pj-info { min-width: 0; display: grid; gap: 2px; }
+.pj-info b { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pj-info small { color: var(--muted); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pj-badges { display: flex; flex-wrap: wrap; gap: 3px; } .pj-badges .badge { font-size: 9.5px; padding: 2px 6px; }
+.pj-acts { position: absolute; top: 5px; right: 5px; display: none; gap: 3px; }
+.pj-card:hover .pj-acts, .pj-card:focus-within .pj-acts { display: flex; }
+.pj-acts button { padding: 3px 7px; font-size: 12px; }
+.pj-strip { flex: 1; min-height: 0; overflow-y: auto; display: grid; gap: 6px; align-content: start; justify-items: center; width: 100%; }
+.pj-dot { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: var(--item); border: 1px solid transparent; color: inherit; font-size: 11px; font-weight: 800; text-decoration: none; }
+.pj-dot.on { border-color: var(--purple); background: rgba(124, 58, 237, 0.25); }
+.vm-tabs { display: flex; flex-wrap: wrap; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 5px; }
+.vm-tabs button { background: transparent; color: var(--muted); padding: 7px 11px; border-radius: 9px; font-size: 12.5px; }
+.vm-tabs button.on { background: var(--purple); color: #fff; }
+.vm-tab { display: grid; gap: 10px; }
+.vm-tab[hidden] { display: none; }
+.skill-card { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; background: var(--item); border: 1px solid transparent; border-radius: 10px; padding: 9px 10px; margin: 0; cursor: pointer; }
+.skill-card.on { border-color: var(--purple); }
+.skill-card input { width: auto; margin-top: 3px; }
+.skill-card small { display: block; font-size: 11.5px; margin-top: 2px; word-break: break-word; }
+.vm-make { position: sticky; bottom: 8px; z-index: 5; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.35); max-height: 60vh; overflow-y: auto; }
+.vm-make .steps-list { margin: 8px 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+table.mini { width: 100%; font-size: 12px; border-collapse: collapse; } table.mini th, table.mini td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+@media (max-width: 1250px) { .vm-body { grid-template-columns: 230px minmax(0, 1fr); } .vm-body.proj-collapsed { grid-template-columns: 56px minmax(0, 1fr); } }
+@media (max-width: 900px) {
+  .vm-body { position: relative; grid-template-columns: 56px minmax(0, 1fr); }
+  .vm-body:not(.proj-collapsed) .vm-left { position: absolute; z-index: 20; top: 0; left: 0; width: 270px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); }
+  .vm-make .steps-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .vm-body, .vm-body.proj-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .vm-body:not(.proj-collapsed) .vm-left { position: static; width: auto; max-height: 60vh; box-shadow: none; }
+  .vm-left.collapsed { flex-direction: row; padding: 6px; max-height: none; }
+  .vm-left.collapsed .pj-strip { display: flex; overflow-x: auto; overflow-y: hidden; }
+  .vm-make { position: static; max-height: none; } .vm-make .steps-list { grid-template-columns: minmax(0, 1fr); }
+  .vm-tabs button, .vm-make button, .vm-make .btn, .pj-dot { min-height: 40px; }
+  .pj-acts { display: flex; }
+}
+[data-theme="light"] .pj-card, [data-theme="light"] .skill-card, [data-theme="light"] .pj-dot { background: var(--item); color: #17151f; }
+[data-theme="light"] .pj-thumb { background: #e1dfeb; }
+[data-theme="light"] .vm-make { box-shadow: 0 -8px 30px rgba(23, 21, 31, 0.12); }

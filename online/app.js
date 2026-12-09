@@ -141,6 +141,51 @@ function newPage() {
 }
 
 const DKEY = (id) => `bx.draft.${id}`;
+// ---- Projects panel of Video Maker: own scroll, search, sort, collapse to a slim strip (remembered)
+let PJ = { collapsed: localStorage.getItem('bx.projCollapsed') === '1', q: '', sort: localStorage.getItem('bx.projSort') || 'edited' };
+const agoW = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return !iso ? '' : s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(iso).toLocaleDateString(); };
+const storyBadge = (x) => (['done', 'stills_ready', 'queued_final', 'rendering', 'queued_preview', 'rendering_preview'].includes(x.status) ? ['Story approved', 'ok'] : x.writer?.state === 'running' ? ['Writing…', 'warn'] : String(x.script || '').trim() ? ['Story written', 'warn'] : ['No story yet', '']);
+const renderBadge = (x) => (x.status === 'done' ? ['Video ready', 'ok'] : x.status === 'failed' ? ['Failed', 'bad'] : ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(x.status) ? [(STATUS[x.status] || [x.status])[0], 'warn'] : x.status === 'stills_ready' ? ['Stills ready', 'warn'] : ['Not rendered', '']);
+function pjList(list) {
+  const q = PJ.q.trim().toLowerCase();
+  const by = { edited: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)), created: (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)), name: (a, b) => a.title.localeCompare(b.title), status: (a, b) => renderBadge(a)[0].localeCompare(renderBadge(b)[0]) };
+  return list.filter((x) => !q || `${x.title} ${x.premise || ''} ${x.format || ''}`.toLowerCase().includes(q)).sort(by[PJ.sort] || by.edited);
+}
+function pjCards(list, curId) {
+  return pjList(list).map((x) => { const th = (x.files?.['thumbnail.png'] || x.files?.['sheet.jpg'])?.url, [ss, sc] = storyBadge(x), [rs, rc] = renderBadge(x);
+    return `<div class="pj-card ${x.id === curId ? 'on' : ''}"><a class="pj-main" href="#/p/${x.id}" ${x.id === curId ? 'aria-current="page"' : ''}><span class="pj-thumb">${th ? `<img src="${esc(th)}" alt="" loading="lazy">` : ''}<i>${esc((x.title || '?').slice(0, 1))}</i></span>
+      <span class="pj-info"><b title="${esc(x.title)}">${esc(x.title)}</b><small>${esc(x.format || 'In This Town')} · ${esc(agoW(x.updatedAt))}${x.mine ? '' : ` · by ${esc(x.ownerName || 'a member')}`}</small><span class="pj-badges"><span class="badge ${sc}">${esc(ss)}</span><span class="badge ${rc}">${esc(rs)}</span></span></span></a>
+      ${x.canWrite ? `<span class="pj-acts"><button class="ghost small" data-a="pj-dup" data-id="${x.id}" title="Duplicate" aria-label="Duplicate">⧉</button>${x.mine || ['owner', 'admin'].includes(ME.user.role) ? `<button class="ghost small" data-a="pj-del" data-id="${x.id}" title="Delete" aria-label="Delete">🗑</button>` : ''}</span>` : ''}</div>`; }).join('')
+    || `<p class="fine">${list.length ? 'No project matches the search.' : 'No projects yet.'}</p>`;
+}
+function projectsPanel(list, curId) {
+  if (PJ.collapsed) return `<button class="ghost small pj-toggle" data-a="pj-toggle" title="Show the projects list" aria-label="Expand projects">»</button>${ME.user.role === 'viewer' ? '' : '<a class="btn small pj-new" href="#/new" title="New project" aria-label="New project">+</a>'}
+    <div class="pj-strip">${pjList(list).map((x) => `<a class="pj-dot ${x.id === curId ? 'on' : ''}" href="#/p/${x.id}" title="${esc(x.title)}">${esc((x.title || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase())}</a>`).join('')}</div>`;
+  return `<div class="panel-head">Projects <span class="fine">${list.length}</span><span class="spacer"></span><button class="ghost small" data-a="pj-toggle" title="Collapse the projects list" aria-label="Collapse projects">«</button></div>
+    <div class="pj-tools"><input id="pjq" type="search" placeholder="Search projects" value="${esc(PJ.q)}" aria-label="Search projects"><select id="pjsort" aria-label="Sort projects">${[['edited', 'Last edited'], ['created', 'Newest'], ['name', 'Name'], ['status', 'Render status']].map(([k, l]) => `<option value="${k}" ${PJ.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${ME.user.role === 'viewer' ? '' : '<a class="btn small" href="#/new">+ New Project</a>'}</div>
+    <div class="panel-body pj-list" id="pjlist">${pjCards(list, curId)}</div>`;
+}
+function wireProjectsPanel(list, curId) {
+  const panel = $('#pjpanel'); if (!panel) return;
+  const redraw = () => { panel.innerHTML = projectsPanel(list, curId); panel.classList.toggle('collapsed', PJ.collapsed); panel.parentElement.classList.toggle('proj-collapsed', PJ.collapsed); };
+  panel.addEventListener('input', (e) => { if (e.target.id === 'pjq') { PJ.q = e.target.value; $('#pjlist').innerHTML = pjCards(list, curId); } });
+  panel.addEventListener('change', (e) => { if (e.target.id === 'pjsort') { PJ.sort = e.target.value; localStorage.setItem('bx.projSort', PJ.sort); $('#pjlist').innerHTML = pjCards(list, curId); } });
+  panel.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    try {
+      if (b.dataset.a === 'pj-toggle') { PJ.collapsed = !PJ.collapsed; localStorage.setItem('bx.projCollapsed', PJ.collapsed ? '1' : '0'); return redraw(); }
+      if (b.dataset.a === 'pj-dup') { const np = await api(`/api/projects/${b.dataset.id}/duplicate`, 'POST'); toast('Duplicated: story, settings and skills copied'); location.hash = `#/p/${np.id}`; return; }
+      if (b.dataset.a === 'pj-del') {
+        const x = list.find((y) => y.id === b.dataset.id);
+        if (!confirm(`Delete "${x?.title}" and its videos? This cannot be undone.`)) return;
+        await api(`/api/projects/${b.dataset.id}`, 'DELETE'); toast('Project deleted');
+        if (b.dataset.id === curId) { location.hash = '#/maker'; return; }
+        list.splice(list.indexOf(x), 1); redraw();
+      }
+    } catch (er) { toast(er.message); }
+  });
+}
 async function projectPage(id) {
   let p, list = [];
   try { [p, list] = await Promise.all([api(`/api/projects/${id}`), api('/api/projects').catch(() => [])]); } catch (e) { return shell('maker', `<p class="callout bad">${esc(e.message)}</p>`); }
@@ -169,55 +214,100 @@ async function projectPage(id) {
     : `<button class="big" data-a="approve-story" ${['draft', 'failed', 'cancelled', 'stills_ready', 'done'].includes(p.status) ? '' : 'disabled'}>${p.status === 'done' ? 'RENDER AGAIN' : 'APPROVE STORY → MAKE PREVIEW'}</button>`;
   const castNames = (p.castIds || []).map((c) => LIB.characters.find((x) => x.id === c)?.name || c).join(', ') || '—';
   const worldName = LIB.worlds.find((x) => x.id === p.worldId)?.name || p.worldId || '—';
+  const vmTab = ['story', 'skills', 'settings', 'export', 'engine'].includes(localStorage.getItem('bx.vmTab')) ? localStorage.getItem('bx.vmTab') : 'story';
+  const makeOpen = localStorage.getItem('bx.makeOpen') !== '0';
+  const failedJob = p.status === 'failed' && p.lastError;
+  const finalFile = p.files['captioned.mp4'];
+  const sel = p.skills?.length ? p.skills : ['roblox-reels', 'roblox-in-this-town', 'captions'];
+  const tabs = [['story', 'Story'], ['skills', `Production Skills (${sel.length})`], ['settings', 'Characters, World & Settings'], ['export', 'Export'], ['engine', 'Engine']];
   shell('maker', `<div class="card vm-toolbar"><span class="vm-title">${esc(p.title)}</span><span class="badge">${esc(p.format || 'In This Town')}</span>${badge(p.status)}
     <div class="stages">${steps.map(([k, l]) => `<span class="${order.indexOf(k) < at ? 'done' : order.indexOf(k) === at || (k === 'queued_preview' && at === 2) || (k === 'rendering' && at === 4) ? 'on' : ''}">${l}</span>`).join('')}</div>
     <span class="spacer"></span>${primary}</div>
-  <div class="vm-body">
-    <aside class="panel vm-left"><div class="panel-head">Projects<span class="spacer"></span>${ME.user.role === 'viewer' ? '' : '<a class="btn small" href="#/new">+ New</a>'}</div>
-      <div class="panel-body">${list.map((x) => `<a class="vm-item ${x.id === p.id ? 'on' : ''}" href="#/p/${x.id}">${esc(x.title)}<small>${esc((STATUS[x.status] || [x.status])[0])}${x.mine ? '' : ` · by ${esc(x.ownerName || 'a member')}`}</small></a>`).join('') || '<p class="fine">No projects.</p>'}</div></aside>
+  <div class="vm-body ${PJ.collapsed ? 'proj-collapsed' : ''}">
+    <aside class="panel vm-left ${PJ.collapsed ? 'collapsed' : ''}" aria-label="Projects" id="pjpanel">${projectsPanel(list, p.id)}</aside>
     <div class="vm-center">
-      ${p.lastError && p.status === 'failed' ? `<div class="callout bad"><b>What failed:</b> ${esc(p.lastError.stage)}: ${esc(p.lastError.message)}<br><span class="fine">Your story and settings are unchanged. Fix the story if needed (for length problems use Fit length), then approve it again to retry.</span></div>` : ''}
-      ${p.files['captioned.mp4'] ? `<div class="card"><div class="story-head"><h3>Your video</h3>${p.video ? `<span class="fine">${p.video.duration ? p.video.duration + ' s' : ''} ${p.video.width ? `· ${p.video.width}×${p.video.height}` : ''}</span>` : ''}</div><video controls preload="metadata" src="${esc(p.files['captioned.mp4'].url)}"></video>
-        <div class="row" style="margin-top:10px">${['captioned.mp4', 'clean.mp4', 'thumbnail.png', 'captions.srt', 'qa.json'].filter((n) => p.files[n]).map((n) => `<a class="btn ghost small" href="${esc(p.files[n].download)}">⬇ ${esc(n)}</a>`).join('')}</div><p class="fine" style="margin-top:6px">Download links are private and valid for 1 hour (reload the page for new ones).</p></div>` : ''}
+      <div class="vm-tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" class="${vmTab === k ? 'on' : ''}" data-tab="${k}" aria-selected="${vmTab === k}">${esc(l)}</button>`).join('')}</div>
+      <section class="vm-tab" data-panel="story" ${vmTab === 'story' ? '' : 'hidden'}>
+      ${failedJob ? `<div class="callout bad"><b>What failed:</b> ${esc(p.lastError.stage)}: ${esc(p.lastError.message)}<br><span class="fine">Your story and settings are unchanged. Fix the story if needed (for length problems use Fit length), then use Retry Failed Stage below.</span></div>` : ''}
       ${p.status === 'stills_ready' && p.files['sheet.jpg'] ? `<div class="card"><div class="story-head"><h3>Preview stills</h3><span class="fine">check the visual direction</span></div><img class="sheet" src="${esc(p.files['sheet.jpg'].url)}" alt="preview stills">
         ${p.durationCheck ? `<p class="fine" style="margin-top:8px">Measured length: ${esc(p.durationCheck.seconds)} s (${p.durationCheck.state === 'pass' ? 'PASS' : 'outside 50-60 s'})</p>` : ''}</div>` : ''}
       <div class="card"><div class="story-head"><h3>Story</h3><span class="badge" id="sv">${unsaved ? 'Unsaved changes' : 'Saved'}</span></div>
         ${w.state === 'running' ? `<div class="callout">AI is writing (${esc(w.route)})… your current script stays until a valid new version arrives. <button class="ghost small" data-a="cancel-write">Cancel</button></div>` : ''}
-        ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span><div class="row"><button class="small" data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button><a class="btn ghost small" href="#/ai">Connect AI</a></div></div>` : ''}
-        ${w.state === 'done' ? `<div class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words). The previous one is under Versions.</div>` : ''}
+        ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span><div class="row"><button class="small" data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button>${w.diagnostic?.kind === 'skills_missing' ? '<button class="ghost small" data-tab="skills">Open Production Skills</button>' : '<a class="btn ghost small" href="#/ai">Connect AI</a>'}</div></div>` : ''}
+        ${w.state === 'done' ? `<div class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words)${p.skillsUsed?.used ? `, written with ${esc(p.skillsUsed.used.join(', '))}` : ''}. The previous one is under Versions.</div>` : ''}
         <textarea id="script" ${ed ? '' : 'readonly'} placeholder="${ed ? 'Write the narration here, one line per sentence, or press Write with AI.' : ''}">${esc(unsaved ?? p.script ?? '')}</textarea>
         <p class="fine" id="wc" style="margin-top:6px"></p>
         ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button></div>` : ''}
         ${(p.scriptVersions || []).length ? `<details><summary>Versions (${p.scriptVersions.length})</summary>${p.scriptVersions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="version"><div class="row"><b>v${v.n || i + 1}</b><span class="fine">${new Date(v.at).toLocaleString()} · ${esc(v.source || '')}</span><span class="spacer"></span>${ed ? `<button class="ghost small" data-a="restore" data-i="${i}">Restore</button>` : ''}</div><pre class="v">${esc(v.script)}</pre></div>`).join('')}</details>` : ''}
-      </div>
-      <div class="card"><span class="eyebrow">Make the video</span><ul class="steps-list">${pipe.map(([l, c, d], i) => `<li class="${c}"><b>${c === 'done' ? '✓' : c === 'bad' ? '✕' : c === 'on' ? '●' : '○'}</b><span>${i + 1}. ${esc(l)}${d ? ` <small>· ${d}</small>` : ''}</span></li>`).join('')}</ul>
+      </div></section>
+      <section class="vm-tab" data-panel="skills" ${vmTab === 'skills' ? '' : 'hidden'}><div class="card skills-box" id="skillsbox"><span class="fine">Loading the installed skills…</span></div></section>
+      <section class="vm-tab" data-panel="settings" ${vmTab === 'settings' ? '' : 'hidden'}><div class="card">
+        <dl class="props"><dt>World</dt><dd>${esc(worldName)}</dd><dt>Cast</dt><dd>${esc(castNames)}</dd><dt>Output</dt><dd>1080×1920 · 9:16 · 30 fps</dd><dt>Owner</dt><dd>${p.mine ? 'You' : esc(p.ownerName || 'a member')}</dd></dl>
+        <label><span>Story name</span><input data-f="title" value="${esc(p.title)}" ${ed ? '' : 'disabled'}></label>
+        <label><span>Your idea</span><textarea data-f="premise" ${ed ? '' : 'disabled'}>${esc(p.premise)}</textarea></label>
+        <label><span>Length (rule: 50-60 s)</span><select data-f="targetSeconds" ${ed ? '' : 'disabled'}>${[50, 52, 55, 57, 60].map((n) => `<option ${n === p.targetSeconds ? 'selected' : ''} value="${n}">${n} seconds</option>`).join('')}</select></label>
+        ${p.mine ? `<label><span>Who can see it</span><select data-f="visibility"><option value="private" ${p.visibility === 'private' ? 'selected' : ''}>Only me</option><option value="shared" ${p.visibility === 'shared' ? 'selected' : ''}>Everyone here</option></select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`}
+        <p class="fine">Characters and worlds are edited on the <a href="#/characters">Characters</a> and <a href="#/worlds">Worlds</a> pages; scene list, camera and animation are made by the render PC from the approved story (see the PC app's Video Maker).</p>
+        ${p.mine || ['owner', 'admin'].includes(ME.user.role) ? '<button class="danger small" data-a="delete">Delete project</button>' : ''}</div></section>
+      <section class="vm-tab" data-panel="export" ${vmTab === 'export' ? '' : 'hidden'}>${finalFile ? `<div class="card"><div class="story-head"><h3>Your video</h3>${p.video ? `<span class="fine">${p.video.duration ? p.video.duration + ' s' : ''} ${p.video.width ? `· ${p.video.width}×${p.video.height}` : ''}</span>` : ''}</div><video controls preload="metadata" src="${esc(finalFile.url)}"></video>
+        <div class="row" style="margin-top:10px">${['captioned.mp4', 'clean.mp4', 'thumbnail.png', 'captions.srt', 'qa.json', 'production-record.json'].filter((n) => p.files[n]).map((n) => `<a class="btn ghost small" href="${esc(p.files[n].download)}">⬇ ${esc(n)}</a>`).join('')}</div><p class="fine" style="margin-top:6px">Download links are private and valid for 1 hour (reload the page for new ones).</p></div>` : '<div class="card"><p class="fine">No finished video yet.</p></div>'}</section>
+      <section class="vm-tab" data-panel="engine" ${vmTab === 'engine' ? '' : 'hidden'}><div class="card" id="engbox">
+        <dl class="props"><dt>Renderer</dt><dd>roblox-reels: three.js + React Three Fiber + Remotion + FFmpeg (always, whatever skills are selected)</dd><dt>Template</dt><dd>hat-town</dd><dt>Roblox Studio</dt><dd>never used</dd><dt>Style</dt><dd>Classic Roblox Story Cinematic · no character outlines</dd><dt>Length</dt><dd>50-60 s (default 55)</dd></dl>
+        <h3 style="margin-top:14px">Skill usage report</h3>
+        ${p.skillsUsed ? `<p class="fine">Last story (${esc(new Date(p.skillsUsed.at).toLocaleString())}): selected ${esc((p.skillsUsed.selected || []).join(', '))}; instructions from ${esc((p.skillsUsed.used || p.skillsUsed.selected || []).join(', '))}; files ${esc((p.skillsUsed.files || []).join(', '))}${(p.skillsUsed.detail || []).some((d) => d.truncated || d.omitted) ? `; shortened to fit the AI: ${esc(p.skillsUsed.detail.filter((d) => d.truncated || d.omitted).map((d) => d.file).join(', '))}` : ''}${(p.skillsUsed.skipped || []).length ? `; ${esc(p.skillsUsed.skipped.map((x) => `${x.name} ${x.why}`).join('; '))}` : ''}.</p>` : '<p class="fine">No AI story written on the website yet.</p>'}
+        <div id="recbox">${p.files['production-record.json'] ? '<p class="fine">Loading the render PC\'s record…</p>' : '<p class="fine">The render PC\'s record arrives with the finished video.</p>'}</div></div></section>
+      <div class="card vm-make ${makeOpen ? '' : 'closed'}"><div class="row"><span class="eyebrow">Make the Video</span><span class="fine">${esc(pipe.find((x) => x[1] !== 'done')?.[0] || 'Finished')}</span><span class="spacer"></span><button class="ghost small" data-a="make-toggle" aria-expanded="${makeOpen}">${makeOpen ? 'Collapse' : 'Expand'}</button></div>
+        ${makeOpen ? `<ul class="steps-list">${pipe.map(([l, c, d], i) => `<li class="${c}"><b>${c === 'done' ? '✓' : c === 'bad' ? '✕' : c === 'on' ? '●' : '○'}</b><span>${i + 1}. ${esc(l)}${d ? ` <small>· ${d}</small>` : ''}</span></li>`).join('')}</ul>
         ${prog?.frames ? `<div class="bar"><i style="width:${Math.round((100 * prog.frames.done) / prog.frames.total)}%"></i></div>` : ''}
-        ${['queued_preview', 'queued_final'].includes(p.status) && !ME.agent.online ? '<p class="callout">Queued. The render PC is offline; it starts automatically when the owner\'s PC is on.</p>' : ''}</div>
+        <p class="fine">Skills: ${esc(sel.join(', '))} · renderer roblox-reels${p.job ? ` · job ${esc(p.job.kind)} ${esc(p.job.state)}${prog?.step ? ` (${esc(prog.step)})` : ''}` : ''}</p>
+        ${failedJob ? `<p class="callout bad">${esc(p.lastError.stage)}: ${esc(p.lastError.message)}</p>` : ''}
+        ${['queued_preview', 'queued_final'].includes(p.status) && !ME.agent.online ? '<p class="callout">Queued. The render PC is offline; it starts automatically when the owner\'s PC is on.</p>' : ''}
+        ${ed ? `<div class="row">
+          <button class="small" data-a="approve-story" ${['draft', 'failed', 'cancelled', 'done'].includes(p.status) && words >= 120 ? '' : 'disabled'}>${p.status === 'done' ? 'Render Again (new preview)' : 'Approve Story → Generate Preview'}</button>
+          <button class="small" data-a="approve-stills" ${p.status === 'stills_ready' ? '' : 'disabled'}>Approve Stills → Start 3D Render</button>
+          <button class="danger small" data-a="cancel-render" ${busyNow ? '' : 'disabled'}>Cancel Render</button>
+          ${failedJob ? '<button class="small" data-a="retry">Retry Failed Stage</button>' : ''}
+          ${finalFile ? `<a class="btn ghost small" href="${esc(finalFile.url)}" target="_blank" rel="noopener">Open Final Video</a><a class="btn small" href="${esc(finalFile.download)}">Download</a>` : ''}
+          <button class="ghost small" data-a="duplicate">Duplicate</button></div>
+        <p class="fine">Pause and Resume of a running render are on the render PC (PC app Video Maker); here you can cancel and retry.</p>` : ''}` : ''}</div>
     </div>
-    <aside class="panel vm-right"><div class="panel-head">Project</div><div class="panel-body">
-      <dl class="props"><dt>World</dt><dd>${esc(worldName)}</dd><dt>Cast</dt><dd>${esc(castNames)}</dd><dt>Length</dt><dd>${esc(p.targetSeconds)} s target</dd><dt>Output</dt><dd>1080×1920 · 30 fps</dd><dt>Owner</dt><dd>${p.mine ? 'You' : esc(p.ownerName || 'a member')}</dd></dl>
-      <label><span>Story name</span><input data-f="title" value="${esc(p.title)}" ${ed ? '' : 'disabled'}></label>
-      <label><span>Your idea</span><textarea data-f="premise" ${ed ? '' : 'disabled'}>${esc(p.premise)}</textarea></label>
-      <label><span>Length</span><select data-f="targetSeconds" ${ed ? '' : 'disabled'}>${[50, 52, 55, 57, 60].map((n) => `<option ${n === p.targetSeconds ? 'selected' : ''} value="${n}">${n} seconds</option>`).join('')}</select></label>
-      ${p.mine ? `<label><span>Who can see it</span><select data-f="visibility"><option value="private" ${p.visibility === 'private' ? 'selected' : ''}>Only me</option><option value="shared" ${p.visibility === 'shared' ? 'selected' : ''}>Everyone here</option></select></label>` : `<p class="fine">Shared by ${esc(p.ownerName || 'a member')}.</p>`}
-      <div class="skills-box" id="skillsbox"><span class="fine">Loading skills…</span></div>
-      ${p.mine || ['owner', 'admin'].includes(ME.user.role) ? '<button class="danger small" data-a="delete">Delete project</button>' : ''}</div></aside>
   </div>`, [p.title, 'Video Maker · story, preview stills, 3D render on the render PC, download.']);
-  // active skills for this video (at least one); the 3D renderer is always the Roblox Reels engine
+  // tabs: every panel stays in the page (typing and autosave keep working), only the chosen one is shown
+  app.querySelectorAll('[data-tab]').forEach((t) => t.addEventListener('click', () => { const k = t.dataset.tab; localStorage.setItem('bx.vmTab', k); app.querySelectorAll('.vm-tab').forEach((s) => { s.hidden = s.dataset.panel !== k; }); app.querySelectorAll('.vm-tabs [data-tab]').forEach((x) => { x.classList.toggle('on', x.dataset.tab === k); x.setAttribute('aria-selected', x.dataset.tab === k); }); }));
+  wireProjectsPanel(list, p.id);
+  if (p.files['production-record.json']) fetch(p.files['production-record.json'].url).then((r) => r.json()).then((r) => { const box = $('#recbox'); if (!box) return;
+    box.innerHTML = `<p class="fine">From the render PC (${esc(new Date(r.updatedAt || Date.now()).toLocaleString())}): engine <b>${esc(r.engine)}</b> · renderer ${esc(r.renderEngine || r.renderer)} · template ${esc(r.templateUsed || r.template || '')}</p><table class="mini"><tr><th>Skill</th><th>Selected</th><th>Loaded</th><th>Used for</th><th>Version</th></tr>${(r.skills || []).map((s) => `<tr><td>${esc(s.name)}${s.engine ? ' (renderer)' : ''}</td><td>${s.selected ? 'yes' : 'no'}</td><td>${s.loaded ? 'yes' : 'no'}</td><td>${esc((s.uses || []).map((u) => u.what).join(', ') || '—')}</td><td>${esc(String(r.skillVersions?.[s.name] || s.version || '').slice(0, 12))}</td></tr>`).join('')}</table>
+      <p class="fine">Scripts run: ${esc([...new Set((r.scriptsExecuted || []).map((x) => String(x.script || x).split(/[\\/]/).pop()))].join(', ') || 'none recorded')}</p>`; }).catch(() => { const box = $('#recbox'); if (box) box.innerHTML = '<p class="fine">The record could not be loaded.</p>'; });
+  // Production Skills: every installed skill (website + render PC); at least one; Save Skills stores it on THIS project
   api('/api/skills').then((sk) => {
     const box = $('#skillsbox'); if (!box) return;
-    const cur = new Set(p.skills?.length ? p.skills : sk.defaults);
-    const draw = () => { box.innerHTML = `<span class="eyebrow">Active video skills</span>${sk.selectable.map((n) => `<label class="row skill-pick"><input type="checkbox" data-sk="${esc(n)}" ${cur.has(n) ? 'checked' : ''} ${ed ? '' : 'disabled'}> ${esc(n)}${sk.defaults.includes(n) ? ' <span class="fine">default</span>' : ''}</label>`).join('')}
-      <p class="fine">Minimum 1 · selected ${cur.size}${p.skillsUsed ? ` · last story used: ${esc(p.skillsUsed.selected.join(', '))} (${p.skillsUsed.files.length} files)` : ''}</p>
-      ${ed ? '<div class="row"><button class="small" data-a="skills-save">Save skills</button><button class="ghost small" data-a="skills-reset">Reset to default skills</button></div>' : ''}`; };
+    const info = (n) => sk.server.find((s) => s.name === n) || (sk.pc || []).find((s) => s.name === n) || null;
+    const saved = p.skills?.length ? [...p.skills] : [...sk.defaults];
+    let cur = [...saved];
+    const draw = () => {
+      const missing = cur.filter((n) => !sk.selectable.includes(n)), dirty = cur.join() !== saved.join() || !p.skills?.length;
+      box.innerHTML = `<div class="story-head"><h3>Production Skills</h3>${dirty ? '<span class="badge warn">not saved</span>' : '<span class="badge ok">Saved</span>'}</div>
+      <p class="fine">Select the skills used to create this video. Selected: <b>${cur.length}</b> · minimum 1 · no maximum. The order is the priority when instructions disagree.</p>
+      <p class="callout">The renderer is always <b>roblox-reels</b> (three.js + React Three Fiber + Remotion + FFmpeg). Story skills guide the writer; <b>captions</b> burns word-synced captions only when selected. Roblox Studio is never used.</p>
+      ${missing.length ? `<p class="callout bad">Not installed: <b>${esc(missing.join(', '))}</b>. Writing and rendering stop before they start while it is selected; your story is kept. ${ed ? '<button class="small" data-a="sk-rmmissing">Remove missing skill</button>' : ''}</p>` : ''}
+      ${!p.skills?.length ? '<p class="fine">This project was made before skill selection; it used the three default skills. Save Skills stores that on it.</p>' : ''}
+      ${[...sk.selectable, ...missing].map((n) => { const s = info(n), on = cur.includes(n), here = sk.server.some((x) => x.name === n && x.available);
+        return `<label class="skill-card ${on ? 'on' : ''}"><input type="checkbox" data-sk="${esc(n)}" ${on ? 'checked' : ''} ${ed ? '' : 'disabled'}><div><b>${esc(s?.title || n)}</b>${sk.defaults.includes(n) ? ' <span class="badge">default</span>' : ''}${n === 'roblox-reels' ? ' <span class="badge ok">renderer</span>' : ''}${on ? ` <span class="badge ok">#${cur.indexOf(n) + 1}</span>` : ''}${!sk.selectable.includes(n) ? ' <span class="badge bad">not installed</span>' : ''}
+          <small>${esc((s?.description || '').slice(0, 200))}</small><small class="fine">${s?.version || s?.commit ? `version ${esc(String(s.version || s.commit).slice(0, 12))}` : ''}${s?.repo ? ` · ${esc(s.repo)}` : ''}${s?.license ? ` · ${esc(typeof s.license === 'string' ? s.license : s.license.kind || '')}` : ''} · ${here ? 'on the website and the render PC' : 'on the render PC only (render-time instructions; write the story in the PC app)'}</small></div></label>`; }).join('')}
+      ${ed ? `<div class="row"><button class="small" data-a="sk-save">Save Skills</button><button class="ghost small" data-a="sk-all">Select all</button><button class="ghost small" data-a="sk-clear">Clear (keep first)</button><button class="ghost small" data-a="sk-reset">Reset to Default Skills</button><button class="ghost small" data-a="sk-default" title="New projects start with this selection; this project is not changed by it">Use for new projects</button></div>` : ''}
+      <p class="fine">Your default for new projects: ${esc(sk.mine.join(', '))}. Install skills on the render PC (PC app → Skills); they appear here once the PC reports them.</p>`; };
     draw();
-    box.addEventListener('change', (e) => { const c = e.target.closest('[data-sk]'); if (!c) return; if (!c.checked && cur.size <= 1) { c.checked = true; return toast('At least one skill must stay selected.'); } c.checked ? cur.add(c.dataset.sk) : cur.delete(c.dataset.sk); draw(); });
-    box.addEventListener('click', async (e) => { const b = e.target.closest('[data-a]'); if (!b || !b.dataset.a.startsWith('skills-')) return; e.stopPropagation();
+    box.addEventListener('change', (e) => { const c = e.target.closest('[data-sk]'); if (!c) return; if (!c.checked && cur.length <= 1) { c.checked = true; return toast('At least one skill must stay selected.'); } cur = c.checked ? [...cur, c.dataset.sk] : cur.filter((x) => x !== c.dataset.sk); draw(); });
+    box.addEventListener('click', async (e) => { const b = e.target.closest('[data-a]'); if (!b || !b.dataset.a.startsWith('sk-')) return; e.stopPropagation();
       try {
-        if (b.dataset.a === 'skills-reset') { cur.clear(); sk.defaults.forEach((n) => cur.add(n)); }
-        const r = await api(`/api/projects/${id}`, 'PUT', { skills: [...cur], rev }); rev = r.rev; p.skills = r.skills;
-        await api('/api/prefs', 'PUT', { defaultSkills: [...cur] });
-        toast(b.dataset.a === 'skills-reset' ? 'Reset to roblox-reels, roblox-in-this-town and captions' : `Saved: ${[...cur].join(', ')} (also your default for new videos)`); draw();
+        const a = b.dataset.a;
+        if (a === 'sk-all') { cur = [...cur, ...sk.selectable.filter((n) => !cur.includes(n))]; return draw(); }
+        if (a === 'sk-clear') { cur = cur.slice(0, 1); return draw(); }
+        if (a === 'sk-default') { const r = await api('/api/prefs', 'PUT', { defaultSkills: cur }); sk.mine = r.defaultSkills; toast(`New projects will start with: ${sk.mine.join(', ')} (this project is unchanged)`); return draw(); }
+        if (a === 'sk-reset') cur = [...sk.defaults];
+        if (a === 'sk-rmmissing') { cur = cur.filter((n) => sk.selectable.includes(n)); if (!cur.length) { draw(); return toast('Every selected skill is missing: pick at least one installed skill.'); } }
+        const r = await api(`/api/projects/${id}`, 'PUT', { skills: cur, rev }); rev = r.rev; p.skills = r.skills; saved.splice(0, saved.length, ...r.skills);
+        toast(a === 'sk-reset' ? 'Reset to roblox-reels, roblox-in-this-town and captions, and saved' : `Saved for this project: ${r.skills.join(', ')}`); draw();
       } catch (er) { toast(er.message); } }, true);
   }).catch(() => { const box = $('#skillsbox'); if (box) box.innerHTML = '<span class="fine">Skills could not be loaded.</span>'; });
   let rev = p.rev, base = p.script, saveT = 0;
@@ -234,13 +324,16 @@ async function projectPage(id) {
   onClick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return;
     const a = b.dataset.a;
+    if (a === 'make-toggle') { localStorage.setItem('bx.makeOpen', localStorage.getItem('bx.makeOpen') === '0' ? '1' : '0'); return projectPage(id); }
+    if (a.startsWith('sk-') || a.startsWith('pj-')) return; // handled by the skills box and the projects panel
     if (saveT) { clearTimeout(saveT); saveT = 0; if (ed && ta.value !== base) await save({ script: ta.value }); } // save typing before any action
     try {
       if (a === 'delete') { if (!confirm('Delete this project and its videos? This cannot be undone.')) return; await api(`/api/projects/${id}`, 'DELETE'); location.hash = '#/videos'; return; }
       if (a === 'restore') { if (!confirm('Restore this version? The current script is kept as a version.')) return; await api(`/api/projects/${id}/versions/${b.dataset.i}/restore`, 'POST'); }
       else if (a === 'write') await api(`/api/projects/${id}/write`, 'POST', { action: b.dataset.v });
+      else if (a === 'duplicate') { const np = await api(`/api/projects/${id}/duplicate`, 'POST'); toast('Duplicated: story, settings and skills copied'); location.hash = `#/p/${np.id}`; return; }
       else await api(`/api/projects/${id}/${a}`, 'POST');
-      toast({ 'approve-story': 'Queued: the render PC makes preview stills next', 'approve-stills': 'Queued: the render PC renders the 3D video next', 'cancel-render': 'Cancelled. Nothing was deleted.', 'cancel-write': 'Cancelled. Nothing was changed.' }[a] || 'Done');
+      toast({ 'approve-story': 'Queued: the render PC makes preview stills next', 'approve-stills': 'Queued: the render PC renders the 3D video next', 'cancel-render': 'Cancelled. Nothing was deleted.', 'cancel-write': 'Cancelled. Nothing was changed.', retry: 'Queued again: the render PC retries the failed stage' }[a] || 'Done');
       projectPage(id);
     } catch (er) { toast(er.message); }
   };

@@ -12,7 +12,7 @@ const mb = (b) => (b ? `${(b / 1048576).toFixed(1)} MB` : '—');
 const dur = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '—');
 const FILE_LABEL = { captioned: 'Final MP4 (captioned)', clean: 'Clean MP4 (no captions)', narration: 'Narration audio (WAV)', mix: 'Final mixed audio (WAV)', noMusic: 'Final MP4 without background music', musicMeta: 'Music metadata (JSON)', captionsJson: 'Captions JSON (timed)', words: 'Word timings JSON', srt: 'SRT subtitles', captionsGreen: 'Green-screen captions (MP4)', captionsAlpha: 'Alpha captions (ProRes 4444)', thumbnail: 'Thumbnail (PNG, selected)', thumbnailJpg: 'Best thumbnail (JPG)', thumbnailClean: 'Clean thumbnail without text (PNG 1080x1920)', thumbnailText: 'Thumbnail with text (PNG 1080x1920)', thumbnailSquare: 'Thumbnail 1080x1080', thumbnailLandscape: 'Thumbnail 1280x720', thumbnailMeta: 'Thumbnail metadata (JSON)', qa: 'Quality report (JSON)', qaText: 'Quality report (text)', project: 'Project metadata (JSON)', script: 'Script (TXT)' };
 const ZIP_DEFAULT = ['captioned', 'clean', 'noMusic', 'musicMeta', 'narration', 'mix', 'captionsJson', 'words', 'srt', 'thumbnail', 'thumbnailJpg', 'thumbnailClean', 'thumbnailText', 'thumbnailSquare', 'thumbnailLandscape', 'thumbnailMeta', 'qa', 'project'];
-const label = (k) => FILE_LABEL[k] || (/^cand\d+$/.test(k) ? `Thumbnail candidate (frame ${k.slice(4)})` : k);
+const label = (k, x) => (k === 'captioned' && x?.captionsBurned === false ? 'Final MP4 (no captions: captions skill not selected)' : null) || FILE_LABEL[k] || (/^cand\d+$/.test(k) ? `Thumbnail candidate (frame ${k.slice(4)})` : k);
 const zipKeys = (x) => [...ZIP_DEFAULT, ...Object.keys(x.files || {}).filter((k) => /^cand\d+$/.test(k))];
 
 let D = null;
@@ -117,7 +117,7 @@ function openZipDialog(x) {
   const keys = Object.keys(x.files);
   D.ui.openModal(`<div class="modal-head"><h2>Download everything as ZIP</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div>
     <p class="fine">${esc(x.title)} · files are packed in folders (video/, audio/, captions/, thumbnail/, reports/, project/).</p>
-    <div class="dl-zip">${keys.map((k) => `<label class="chk"><input type="checkbox" data-zip="${k}" ${zipKeys(x).includes(k) ? 'checked' : ''}> ${esc(label(k))} <span class="fine">${esc(x.files[k].zipName)} · ${mb(x.files[k].size)}</span></label>`).join('')}</div>
+    <div class="dl-zip">${keys.map((k) => `<label class="chk"><input type="checkbox" data-zip="${k}" ${zipKeys(x).includes(k) ? 'checked' : ''}> ${esc(label(k, x))} <span class="fine">${esc(x.files[k].zipName)} · ${mb(x.files[k].size)}</span></label>`).join('')}</div>
     <div class="row"><button class="btn" id="dlZipGo">Download ZIP</button><button class="btn ghost" onclick="BV.closeModal()">Cancel</button></div>`);
   document.getElementById('dlZipGo').onclick = () => {
     const sel = [...document.querySelectorAll('[data-zip]:checked')].map((c) => c.dataset.zip);
@@ -149,7 +149,7 @@ async function onClick(e) {
     }
     if (a === 'files') {
       return D.ui.openModal(`<div class="modal-head"><h2>Files · ${esc(x.title)}</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div>
-        <table class="rx-table">${Object.entries(x.files).map(([k, f]) => `<tr><td>${esc(label(k))}</td><td class="fine">${esc(f.rel)}</td><td>${mb(f.size)}</td><td><a class="btn tiny ghost" href="/api/downloads/${x.id}/file/${k}" download>⬇</a></td></tr>`).join('')}</table>
+        <table class="rx-table">${Object.entries(x.files).map(([k, f]) => `<tr><td>${esc(label(k, x))}</td><td class="fine">${esc(f.rel)}</td><td>${mb(f.size)}</td><td><a class="btn tiny ghost" href="/api/downloads/${x.id}/file/${k}" download>⬇</a></td></tr>`).join('')}</table>
         <h4>Verification</h4><p class="fine">${esc(JSON.stringify(x.verified))}</p><p class="fine">Audio: ${esc(x.audio)} · registered ${new Date(x.registeredAt).toLocaleString()}</p>`, 'wide');
     }
     if (a === 'zip') return openZipDialog(x);

@@ -134,7 +134,7 @@ export function createProject(b) {
 export function duplicateProject(id) {
   const src = getProject(id);
   const copy = createProject({ title: src.title + ' copy', premise: src.premise, castIds: src.castIds, worldId: src.worldId, script: src.script, voice: src.voice, preset: src.output.preset, format: src.format === 'In This World' ? 'world' : 'town' });
-  Object.assign(copy, { tone: src.tone, captions: src.captions, audio: { ...src.audio } });
+  Object.assign(copy, { tone: src.tone, captions: src.captions, audio: { ...src.audio }, ...(src.skills ? { skills: [...src.skills], skillVersions: { ...(src.skillVersions || {}) }, skillsSavedAt: src.skillsSavedAt } : {}), ...(src.music ? { music: { ...src.music } } : {}), ...(src.style ? { style: src.style } : {}), ownerId: src.ownerId, ownerName: src.ownerName });
   return saveProject(copy);
 }
 

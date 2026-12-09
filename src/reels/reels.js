@@ -33,7 +33,7 @@ export function reelsPage() { return '<div id="vmRoot" class="vm"><div class="ca
 export async function mountReels(root, ui) {
   unmountReels();
   const wantTab = localStorage.getItem('vm.tab'); localStorage.removeItem('vm.tab');
-  V = { root, ui, dirty: {}, save: {}, via: localStorage.getItem('vm.via') || 'auto', tab: wantTab || localStorage.getItem('vm.lastTab') || 'projects', projectId: localStorage.getItem('vm.project') || null, p: null, plan: null, words: null, caps: null, lib: null, status: null, sel: null, frame: 0, preview: null, previewKey: '' };
+  V = { root, ui, dirty: {}, save: {}, via: localStorage.getItem('vm.via') || 'auto', tab: (wantTab && wantTab !== 'projects' ? wantTab : null) || (localStorage.getItem('vm.lastTab') !== 'projects' && localStorage.getItem('vm.lastTab')) || 'story', projCollapsed: localStorage.getItem('vm.projCollapsed') === '1', makeOpen: localStorage.getItem('vm.makeOpen') !== '0', projSearch: '', projSort: localStorage.getItem('vm.projSort') || 'edited', skillDraft: {}, projectId: localStorage.getItem('vm.project') || null, p: null, plan: null, words: null, caps: null, lib: null, status: null, sel: null, frame: 0, preview: null, previewKey: '' };
   root.addEventListener('click', onClick);
   root.addEventListener('change', onChange);
   root.addEventListener('input', onInput);
@@ -54,6 +54,7 @@ async function refresh(full) {
     if (full || !V.style) V.style = await api('/api/engine/style');
     if (full || !V.eng) V.eng = await api('/api/engine/settings').catch((e) => { console.warn('engine settings', e); return null; });
     if (full || !V.ai || V.aiStale) { V.ai = await api('/api/ai/providers').catch(() => null); V.aiStale = false; }
+    if (full || !V.pskills || V.pskillsStale) { V.pskills = await api('/api/skills/production').catch(() => V.pskills || null); V.pskillsStale = false; }
     if (full || !V.music || V.musicStale) { V.music = await api('/api/music').catch(() => null); V.musicStale = false; }
     const prevId = V.p?.id, wasWriting = V.p?.storyWriter?.state === 'running';
     if (V.projectId && !V.projects.some((p) => p.id === V.projectId)) V.projectId = null;
@@ -109,15 +110,17 @@ function render() {
       ${reels && !reels.enabled ? '<span class="badge bad">Roblox Reels skill disabled</span>' : ''}
       ${jobBadge(p?.job)}
     </div>
-    <div class="vm-body">
+    <div class="vm-body ${V.projCollapsed ? 'proj-collapsed' : ''}">
+      <aside class="vm-projects card ${V.projCollapsed ? 'collapsed' : ''}" aria-label="Projects">${projectsHTML()}</aside>
       <aside class="vm-left card">
-        <div class="vm-tabs">${[['projects', 'Projects'], ['story', 'Story'], ['characters', 'Characters'], ['worlds', 'Worlds'], ['style', 'Style'], ['scenes', 'Scene List'], ['camera', 'Camera'], ['animation', 'Animation'], ['audio', 'Audio'], ['captions', 'Captions'], ['export', 'Export'], ['engine', 'Engine']].map(([k, l]) => `<button class="${V.tab === k ? 'on' : ''}" data-a="tab" data-v="${k}">${l}</button>`).join('')}</div>
+        <div class="vm-tabs">${[['story', 'Story'], ['characters', 'Characters'], ['worlds', 'Worlds'], ['style', 'Style'], ['scenes', 'Scene List'], ['camera', 'Camera'], ['animation', 'Animation'], ['audio', 'Audio'], ['skills', `Production Skills (${skillSel().length})`], ['captions', 'Captions'], ['export', 'Export'], ['engine', 'Engine']].map(([k, l]) => `<button class="${V.tab === k ? 'on' : ''}" data-a="tab" data-v="${k}">${l}</button>`).join('')}</div>
         <div class="vm-left-body">${leftHTML()}</div>
       </aside>
       <section class="vm-center">
         <div class="vm-preview" id="vmPreview">${V.plan ? '' : previewPlaceholder()}</div>
         ${V.full && V.full.state !== 'none' ? fullHTML(V.full) : ''}
         ${p?.job && p.job.id !== V.full?.jobId ? progressHTML(p.job) : ''}
+        ${p ? makeHTML(p) : ''}
       </section>
       <aside class="vm-right card">${rightHTML()}</aside>
     </div>
@@ -207,9 +210,118 @@ function mountPreviewIfNeeded() {
 }
 
 // ------------------------------------------------------------------ left panel
+// ------------------------------------------------------------------ Projects panel (own scroll, collapsible, search)
+const ago = (iso) => { if (!iso) return ''; const s = (Date.now() - Date.parse(iso)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(iso).toLocaleDateString(); };
+function storyState(x) { return x.stages?.script_approved?.state === 'done' ? ['Story approved', 'ok'] : x.storyWriter?.state === 'running' ? ['Writing…', 'warn'] : String(x.script || '').trim() ? ['Story written', 'warn'] : ['No story yet', '']; }
+function renderState(x) {
+  const last = (x.versions || []).at(-1), j = x.job;
+  if (j && ['queued', 'running'].includes(j.state)) return [`Rendering${j.step ? ` · ${j.step}` : ''}`, 'warn'];
+  if (j && j.state === 'failed') return ['Render failed', 'bad'];
+  if (last) return last.passed ? [`v${last.v} ready`, 'ok'] : [`v${last.v} QA failed`, 'bad'];
+  if (x.stages?.stills?.state === 'done') return ['Stills ready', 'warn'];
+  return ['Not rendered', ''];
+}
+function projectThumb(x) {
+  const last = (x.versions || []).filter((v) => v.passed).at(-1);
+  if (last) return fileUrl(x.id, `out/final/v${last.v}/thumbnail.png`);
+  return x.stages?.stills?.state === 'done' ? fileUrl(x.id, 'out/stills/s_0000.jpg') : null;
+}
+function projectList() {
+  const q = V.projSearch.trim().toLowerCase();
+  const list = V.projects.filter((x) => !q || `${x.title} ${x.premise || ''} ${x.format}`.toLowerCase().includes(q));
+  const by = { edited: (a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)), created: (a, b) => String(b.createdAt).localeCompare(String(a.createdAt)), name: (a, b) => a.title.localeCompare(b.title), status: (a, b) => renderState(a)[0].localeCompare(renderState(b)[0]) };
+  return list.sort(by[V.projSort] || by.edited);
+}
+function projectCards() {
+  const list = projectList();
+  return list.map((x) => { const th = projectThumb(x), [ss, sc] = storyState(x), [rs, rc] = renderState(x);
+    return `<div class="vm-pcard ${x.id === V.projectId ? 'on' : ''}" data-a="pick" data-id="${esc(x.id)}" role="button" tabindex="0" aria-current="${x.id === V.projectId}">
+      <div class="vm-pthumb">${th ? `<img src="${th}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span>${esc((x.title || '?').slice(0, 1))}</span></div>
+      <div class="vm-pinfo"><b title="${esc(x.title)}">${esc(x.title)}</b><small>${esc(x.format)} · ${esc(ago(x.updatedAt || x.createdAt))}</small>
+        <span class="vm-pbadges"><span class="badge ${sc}">${esc(ss)}</span><span class="badge ${rc}">${esc(rs)}</span></span></div>
+      <span class="vm-pacts"><button class="icon-btn" data-a="pdup" data-id="${esc(x.id)}" title="Duplicate">⧉</button><button class="icon-btn" data-a="pdel" data-id="${esc(x.id)}" title="Delete">🗑</button></span></div>`; }).join('')
+    || `<p class="fine">${V.projects.length ? 'No project matches the search.' : 'No projects yet.'}</p>`;
+}
+function projectsHTML() {
+  if (V.projCollapsed) return `<button class="icon-btn vm-ptoggle" data-a="projtoggle" title="Show the projects list" aria-label="Expand projects">»</button>
+    <button class="icon-btn" data-a="newp" title="New video project" aria-label="New project">＋</button>
+    <div class="vm-pstrip">${projectList().map((x) => `<button class="vm-pdot ${x.id === V.projectId ? 'on' : ''}" data-a="pick" data-id="${esc(x.id)}" title="${esc(x.title)}">${esc((x.title || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase())}</button>`).join('')}</div>`;
+  return `<div class="vm-phead"><b>Projects</b><span class="fine">${V.projects.length}</span><span class="vm-spacer"></span><button class="icon-btn" data-a="projtoggle" title="Collapse the projects list" aria-label="Collapse projects">«</button></div>
+    <div class="vm-ptools"><input id="projSearch" type="search" placeholder="Search projects" value="${esc(V.projSearch)}" aria-label="Search projects">
+      <select id="projSort" aria-label="Sort projects">${opt([['edited', 'Last edited'], ['created', 'Newest'], ['name', 'Name'], ['status', 'Render status']], V.projSort)}</select>
+      <button class="btn small" data-a="newp" style="width:100%">+ New Project</button></div>
+    <div class="vm-plist" id="vmPlist">${projectCards()}</div>`;
+}
+
+// ------------------------------------------------------------------ Production Skills
+const sameSet = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const savedSkills = (p) => (p.skills?.length ? p.skills : V.pskills?.factory || ['roblox-reels', 'roblox-in-this-town', 'captions']);
+function skillSel() { const p = V?.p; return p ? V.skillDraft[p.id] || savedSkills(p) : []; }
+function skillsHTML(p) {
+  if (!V.pskills) return '<p class="fine">Loading the installed skills…</p>';
+  const sel = skillSel(), saved = savedSkills(p), all = V.pskills.skills;
+  const missing = sel.filter((n) => !all.some((s) => s.name === n && s.compatible));
+  const dirty = !sameSet(sel, saved) || !p.skills?.length;
+  const row = (s) => { const on = sel.includes(s.name);
+    return `<label class="vm-skill ${on ? 'on' : ''} ${s.compatible ? '' : 'off'}"><input type="checkbox" data-sk="${esc(s.name)}" ${on ? 'checked' : ''} ${s.compatible || on ? '' : 'disabled'}>
+      <div><b>${esc(s.title || s.name)}</b>${s.default ? ' <span class="badge">default</span>' : ''}${s.engine ? ' <span class="badge ok">renderer</span>' : ''}${on ? ` <span class="badge ok">#${sel.indexOf(s.name) + 1}</span>` : ''}
+      <small>${esc(s.role)}</small><small class="fine">${esc(s.description.slice(0, 180))}</small>
+      <small class="fine">${s.version ? `version ${esc(s.version)}` : 'no version'}${s.repo ? ` · ${esc(s.repo)}` : ''}${s.license ? ` · ${esc(s.license.kind)}` : ''}</small>
+      ${s.notes.length ? `<small class="warnline">${esc(s.notes.join(' · '))}</small>` : ''}</div></label>`; };
+  return `<h4>Production Skills ${dirty ? '<span class="badge warn">not saved</span>' : `<span class="badge ok">Saved${p.skillsSavedAt ? ` ${esc(ago(p.skillsSavedAt))}` : ''}</span>`}</h4>
+  <p class="fine">Select the skills used to create this video. Selected: <b>${sel.length}</b> · minimum 1 · no maximum. Order = priority when instructions disagree.</p>
+  <p class="callout">The renderer is always <b>roblox-reels</b> (three.js + React Three Fiber + Remotion + FFmpeg). Skills decide the instructions: story and scene skills guide the writer, <b>captions</b> burns word-synced captions only when selected. Roblox Studio is never used.</p>
+  ${missing.length ? `<p class="callout bad">Not available: <b>${esc(missing.join(', '))}</b>. Production stops before it starts while it is selected (your story is kept). <button class="btn tiny" data-a="sk-rmmissing">Remove missing skill${missing.length > 1 ? 's' : ''}</button> <button class="btn tiny ghost" data-a="sk-retry">Retry</button></p>` : ''}
+  ${!p.skills?.length ? '<p class="fine">This project was made before skill selection: it used the three default skills. Press Save Skills to store that on the project.</p>' : ''}
+  <div class="vm-skills">${all.map(row).join('')}${missing.filter((n) => !all.some((s) => s.name === n)).map((n) => `<label class="vm-skill on off"><input type="checkbox" data-sk="${esc(n)}" checked><div><b>${esc(n)}</b> <span class="badge bad">not installed</span></div></label>`).join('')}</div>
+  <div class="row wrap"><button class="btn small" data-a="sk-save" ${sel.length ? '' : 'disabled'}>Save Skills</button><button class="btn tiny ghost" data-a="sk-all">Select all compatible</button><button class="btn tiny ghost" data-a="sk-clear" title="Keeps the first selected skill">Clear (keep first)</button>
+    <button class="btn tiny ghost" data-a="sk-reset">Reset to Default Skills</button><button class="btn tiny ghost" data-a="sk-default" title="New projects start with this selection; this project is not changed by it">Use for new projects</button></div>
+  <p class="fine">Default for new projects: ${esc(V.pskills.defaults.join(', '))}. Install more on the <a href="#/skills">Skills</a> page; compatible ones appear here at once.</p>`;
+}
+
+// ------------------------------------------------------------------ Make the Video (six real stages)
+function stagesOf(p) {
+  const st = p.stages || {}, j = p.job, last = (p.versions || []).at(-1), finalSteps = ['sound', 'frames', 'encode', 'captions', 'qa'];
+  const jobOn = (steps) => j && ['queued', 'running', 'paused'].includes(j.state) && j.steps?.some((s) => steps.includes(s));
+  const jobFail = (steps) => j && j.state === 'failed' && j.steps?.some((s) => steps.includes(s));
+  const oneClick = !!last && st.stills?.state !== 'done'; // Generate Full Video: no still preview was made
+  const written = String(p.script || '').trim() ? 'done' : p.storyWriter?.state === 'running' ? 'running' : p.storyWriter?.state === 'failed' ? 'failed' : 'todo';
+  return [
+    ['Story written', written, p.storyWriter?.state === 'failed' ? p.storyWriter.error : ''],
+    ['Story approved', st.script_approved?.state === 'done' ? 'done' : 'todo', ''],
+    ['Preview stills', st.stills?.state === 'done' ? 'done' : oneClick ? 'skipped' : jobOn(['voice', 'words', 'plan', 'stills']) ? 'running' : jobFail(['voice', 'words', 'plan', 'stills']) ? 'failed' : 'todo', jobFail(['voice', 'words', 'plan', 'stills']) ? j.errors?.at(-1)?.message : ''],
+    ['Stills approved', st.stills_approved?.state === 'done' ? 'done' : oneClick ? 'skipped' : 'todo', oneClick ? 'skipped: Generate Full Video makes the video in one click without the still preview' : ''],
+    ['3D render, voice, captions and QA', jobOn(finalSteps) ? 'running' : jobFail(finalSteps) ? 'failed' : last ? (last.passed ? 'done' : 'failed') : 'todo', jobFail(finalSteps) ? j.errors?.at(-1)?.message : last && !last.passed ? `v${last.v} failed QA` : ''],
+    ['Video ready to download', last?.passed ? 'done' : 'todo', ''],
+  ];
+}
+function makeHTML(p) {
+  const stages = stagesOf(p), j = p.job, last = (p.versions || []).filter((v) => v.passed).at(-1);
+  const cur = stages.findIndex((s) => !['done', 'skipped'].includes(s[1]));
+  const busy = j && ['queued', 'running'].includes(j.state);
+  const icon = { done: '✓', running: '…', failed: '✕', todo: '·', skipped: '–' };
+  const can = { preview: st(p, 'script_approved') && !busy, approveStills: p.stages?.stills?.state === 'done' && !st(p, 'stills_approved'), final: st(p, 'stills_approved') && !busy };
+  return `<div class="vm-make card ${V.makeOpen ? '' : 'closed'}">
+    <div class="vm-make-head"><b>Make the Video</b><span class="fine">${cur < 0 ? 'Finished' : `Now: ${esc(stages[cur][0])}`}</span><span class="vm-spacer"></span><button class="icon-btn" data-a="mk-toggle" aria-expanded="${V.makeOpen}" title="${V.makeOpen ? 'Collapse' : 'Expand'}">${V.makeOpen ? '▾' : '▸'}</button></div>
+    ${V.makeOpen ? `<ol class="vm-stages">${stages.map(([name, state, err], i) => `<li class="${state} ${i === cur ? 'cur' : ''}"><b>${icon[state]}</b><div><span>${i + 1}. ${esc(name)}</span>${err ? `<small class="err">${esc(String(err).slice(0, 220))}</small>` : ''}</div></li>`).join('')}</ol>
+    <p class="fine">Skills: ${esc(skillSel().join(', '))} · renderer roblox-reels${j ? ` · job ${esc(j.state)}${j.step ? ` (${esc(j.step)})` : ''}${j.frames ? `, frame ${j.frames.done}/${j.frames.total}` : ''}` : ''}</p>
+    <div class="row wrap">
+      ${!st(p, 'script_approved') && String(p.script || '').trim() ? '<button class="btn tiny" data-a="approve-script">Approve Story</button>' : ''}
+      <button class="btn tiny" data-a="preview" ${can.preview ? '' : 'disabled'}>Generate Preview</button>
+      <button class="btn tiny" data-a="approve-stills" ${can.approveStills ? '' : 'disabled'}>Approve Stills</button>
+      <button class="btn tiny" data-a="final" ${can.final ? '' : 'disabled'}>Start 3D Render</button>
+      ${j ? `<button class="btn tiny ghost" data-a="job" data-v="pause" ${j.state === 'running' ? '' : 'disabled'}>Pause</button><button class="btn tiny ghost" data-a="job" data-v="resume" ${j.state === 'paused' ? '' : 'disabled'}>Resume</button>
+      <button class="btn tiny danger" data-a="job" data-v="cancel" ${['running', 'queued', 'paused'].includes(j.state) ? '' : 'disabled'}>Cancel Render</button>
+      ${['failed', 'interrupted'].includes(j.state) ? '<button class="btn tiny" data-a="job" data-v="resume">Retry Failed Stage</button>' : ''}` : ''}
+      ${last ? `<a class="btn tiny ghost" href="${fileUrl(p.id, last.captioned)}" target="_blank" rel="noopener">Open Final Video</a><a class="btn tiny" href="${fileUrl(p.id, last.captioned)}" download>Download</a>` : ''}
+    </div>` : ''}</div>`;
+}
+const st = (p, k) => p.stages?.[k]?.state === 'done'; // a stage counts only when the worker recorded it done
+
 function leftHTML() {
   const p = V.p;
   switch (V.tab) {
+    case 'skills': return p ? skillsHTML(p) : '<p class="fine">Create or pick a project first.</p>';
     case 'projects': return `
       <button class="btn small" data-a="newp" style="width:100%">+ New video project</button>
       <div class="vm-list">${V.projects.map((x) => `<button class="vm-item ${x.id === V.projectId ? 'on' : ''}" data-a="pick" data-id="${x.id}"><b>${esc(x.title)}</b><small>${esc(x.format)} · ${esc(x.status)} · ${(x.versions || []).length} version(s)</small></button>`).join('') || '<p class="fine">No projects yet.</p>'}</div>
@@ -474,6 +586,9 @@ let autoTimer = 0;
 function scheduleSave() { clearTimeout(autoTimer); autoTimer = setTimeout(() => flushSave(), 700); }
 async function flushSave({ keepalive = false } = {}) {
   clearTimeout(autoTimer);
+  // a changed (not yet saved) skill selection is saved together with the project
+  const skDraft = V?.p && V.skillDraft[V.p.id];
+  if (skDraft?.length && !sameSet(skDraft, savedSkills(V.p))) { try { await saveSkills(skDraft); } catch (e) { V.ui.toast(`Skills not saved: ${e.message}`); } }
   if (!V?.p || !Object.keys(V.dirty).length) return true;
   const id = V.p.id, sent = { ...V.dirty };
   const body = { ...sent };
@@ -612,6 +727,36 @@ function timelineHTML() {
 }
 
 // ------------------------------------------------------------------ events
+// Production Skills buttons: the selection is a draft until Save Skills (or the project's next save) stores it
+async function saveSkills(list) {
+  const p = V.p;
+  const r = await api(`/api/video-projects/${p.id}`, { method: 'PUT', body: { skills: list } });
+  V.p = { ...V.p, skills: r.skills, skillVersions: r.skillVersions, skillsSavedAt: r.skillsSavedAt };
+  delete V.skillDraft[p.id];
+  return r;
+}
+async function skillAction(a, b) {
+  const p = V.p, ui = V.ui; if (!p) return;
+  const all = V.pskills?.skills || [], ok = all.filter((s) => s.compatible).map((s) => s.name);
+  let sel = skillSel().slice();
+  try {
+    if (a === 'sk-retry') { V.pskillsStale = true; return refresh(true); }
+    if (a === 'sk-all') sel = [...sel.filter((n) => ok.includes(n)), ...ok.filter((n) => !sel.includes(n))];
+    else if (a === 'sk-clear') sel = sel.slice(0, 1);
+    else if (a === 'sk-rmmissing') { sel = sel.filter((n) => ok.includes(n)); if (!sel.length) { ui.toast('Every selected skill is missing: pick at least one installed skill.'); V.skillDraft[p.id] = sel; return render(); } }
+    else if (a === 'sk-reset') sel = [...(V.pskills?.factory || ['roblox-reels', 'roblox-in-this-town', 'captions'])];
+    else if (a === 'sk-default') { const r = await api('/api/skills/production/defaults', { method: 'PUT', body: { skills: sel } }); V.pskills.defaults = r.defaults; ui.toast(`New projects will start with: ${r.defaults.join(', ')} (this project is unchanged)`); return render(); }
+    if (a === 'sk-save' || a === 'sk-reset' || a === 'sk-rmmissing') {
+      if (!sel.length) return ui.toast('Select at least one skill.');
+      b.disabled = true;
+      await saveSkills(sel);
+      ui.toast(a === 'sk-reset' ? 'Reset to the default skills and saved (custom skills stay installed)' : `Skills saved for this project: ${sel.join(', ')}`);
+      return render();
+    }
+    V.skillDraft[p.id] = sel; render();
+  } catch (err) { if (b) b.disabled = false; ui.toast(err.message); }
+}
+
 async function onClick(e) {
   const b = e.target.closest('[data-a]');
   if (!b || !V) return;
@@ -627,6 +772,19 @@ async function onClick(e) {
       V.preview?.seek(((e.clientX - r.left) / r.width) * V.plan.totalFrames);
       if (!e.target.closest('[data-a="selshot"]')) return;
     }
+    if (a === 'projtoggle') { V.projCollapsed = !V.projCollapsed; localStorage.setItem('vm.projCollapsed', V.projCollapsed ? '1' : '0'); return render(); }
+    if (a === 'mk-toggle') { V.makeOpen = !V.makeOpen; localStorage.setItem('vm.makeOpen', V.makeOpen ? '1' : '0'); return render(); }
+    if (a === 'pdup') { e.stopPropagation(); await flushSave(); const np = await api(`/api/video-projects/${b.dataset.id}/duplicate`, { method: 'POST' }); V.projectId = np.id; localStorage.setItem('vm.project', np.id); ui.toast('Project duplicated (story, skills and settings copied)'); return refresh(false); }
+    if (a === 'pdel') {
+      e.stopPropagation();
+      const x = V.projects.find((y) => y.id === b.dataset.id);
+      if (!confirm(`Delete "${x?.title}"?\n\nThe project folder (story, versions, videos) is moved to video-engine/trash, where it can be restored by moving it back. Its videos leave the Download Center list.`)) return;
+      if (b.dataset.id === V.projectId) await flushSave();
+      const r = await api(`/api/video-projects/${b.dataset.id}`, { method: 'DELETE' });
+      if (b.dataset.id === V.projectId) { V.projectId = null; localStorage.removeItem('vm.project'); }
+      ui.toast(`Deleted: moved to ${r.movedTo}`); return refresh(false);
+    }
+    if (a && a.startsWith('sk-')) return skillAction(a, b);
     if (a === 'tab') { V.tab = b.dataset.v; localStorage.setItem('vm.lastTab', V.tab); return render(); }
     if (a === 'genfull' || a === 'fullretry') {
       if (b.disabled) return;
@@ -779,8 +937,15 @@ async function onClick(e) {
 
 let saveTimer = 0;
 async function onChange(e) {
-  if (!V?.p) return;
   const el = e.target;
+  if (V && el.id === 'projSort') { V.projSort = el.value; localStorage.setItem('vm.projSort', el.value); return render(); }
+  if (!V?.p) return;
+  if (el.dataset.sk) {
+    const sel = skillSel().filter((n) => n !== el.dataset.sk);
+    if (el.checked) sel.push(el.dataset.sk);
+    if (!sel.length) { el.checked = true; return V.ui.toast('At least one skill stays selected.'); }
+    V.skillDraft[V.p.id] = sel; return render();
+  }
   if (el.id === 'vmSong' && el.files?.[0]) {
     try { V.music = await api('/api/music/file', { method: 'POST', raw: el.files[0] }); V.ui.toast(`Song uploaded: ${V.music.duration.toFixed(2)} s`); render(); } catch (err) { V.ui.toast(err.message); }
     return;
@@ -813,8 +978,9 @@ async function onChange(e) {
 let pendingSel = {};
 const isText = (el) => el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'color', 'file', 'number'].includes(el.type));
 function onInput(e) {
-  if (!V?.p) return;
   const el = e.target;
+  if (V && el.id === 'projSearch') { V.projSearch = el.value; const l = V.root.querySelector('#vmPlist'); if (l) l.innerHTML = projectCards(); return; }
+  if (!V?.p) return;
   const k = el.dataset.script ? 'script' : el.dataset.f && !el.dataset.f.includes('.') && isText(el) ? el.dataset.f : null;
   if (!k) return;
   V.dirty[k] = el.value;

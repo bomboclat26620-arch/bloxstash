@@ -3,6 +3,24 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.6.0 - 2026-12-10
+- Production Skills per project (PC app and website): every installed skill is listed (including ones installed from
+  GitHub), at least one, no maximum, order = priority; Save Skills (this project, with each skill's version), Select
+  all, Clear, Reset to Default Skills, and "Use for new projects" (changing the default never changes open projects).
+- The selected skills are really used: the story writer gets the SKILL.md and task-fitting references of exactly the
+  selected skills (cuts made to fit a provider's size limit are recorded); captions are burned in only when the
+  captions skill is selected (labelled "no captions" otherwise); roblox-reels always renders. A selected skill that is
+  missing or disabled stops writing and rendering before they start; the project is kept; Retry / Remove missing skill.
+- Skill usage report per project: selected and loaded skills, versions, what each skill was used for, scripts run,
+  engine roblox-reels, renderer remotion-threejs, template hat-town; uploaded with each finished video to the website.
+- Video Maker layout (PC app and website): a Projects panel with its own scroll, search, sort, thumbnails, story and
+  render status, duplicate and delete, collapsible to a slim strip (remembered); tabs for the editor; a collapsible
+  Make the Video panel with the six real stages, current job, selected skills, errors and actions (Generate Preview,
+  Approve Stills, Start 3D Render, Pause/Resume on the PC, Cancel, Retry Failed Stage, Open, Download). Tablet drawer
+  and phone layout without horizontal scrolling.
+- PC app: deleting a project moves its folder to video-engine/trash (recoverable). Website: Duplicate and Retry Failed
+  Stage for projects.
+
 ## v1.5.0 - 2026-12-10
 - Auto Post (YouTube): each member connects their own channel with Google (upload, channel, analytics, optional
   revenue permissions); tokens encrypted on the server, never in the browser; Test connection, Reconnect, Refresh

@@ -116,6 +116,7 @@ export function registerVersion(projectId, v) {
   const entry = {
     id: `${projectId}--v${v}`, projectId, version: Number(v), title: p.title, project: p.title, format: 'MP4 (H.264 + AAC)',
     createdAt: version?.at || now(), registeredAt: now(), duration: +duration.toFixed(2), width: vs.width, height: vs.height, fps: +(n / (dn || 1)).toFixed(2),
+    captionsBurned: version?.captionsBurned !== false, skills: version?.skills || null,
     size: Number(pr.format.size), target: p.targetSeconds || null, frames: Number(vs.nb_frames) || null, length: { ...checkSeconds(duration), state: 'pass' }, audio: `${as.codec_name} ${as.sample_rate} Hz ${as.channels}ch`, status: 'completed',
     qa: { passed: true, fails: 0, warnings: qa.checks.filter((c) => c.status === 'warn').length, checks: qa.checks.length },
     verified: { exists: true, container: pr.format.format_name, video: `${vs.codec_name} ${vs.profile}`, audio: as.codec_name, resolution: `${vs.width}x${vs.height}`, duration, decoded: true },

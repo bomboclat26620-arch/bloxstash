@@ -16,6 +16,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { ROOT, getProject, saveProject, library, now, httpErr } from './projects.js';
 import { DURATION, clampTarget } from './duration.js';
 import { requireSkills, updateRecord, markUsed, markLoaded, verifyRequiredSkills } from './production.js';
+import { projectSkills, instructionPack } from './skill-select.js';
 import { TEXT_PROVIDERS, chat, causeOf } from './ai-providers.js';
 import { publicProviders } from './secrets.js';
 
@@ -187,8 +188,8 @@ function acceptScript(id, runId, json, meta) {
 
 /** starts a writer run in the background; returns at once with its id */
 export async function startStoryWriter(id, action = 'generate', via = 'auto', ns = null) {
-  requireSkills();
   const p0 = getProject(id);
+  requireSkills(p0); // the renderer plus every skill this project selected, or nothing starts (the project is unchanged)
   if (p0.storyWriter?.state === 'running' && active.has(id)) throw httpErr(409, 'The story writer is already running for this project. Cancel it first or wait.');
   const routes = await writerRoutes(ns);
   let route = via;
@@ -208,14 +209,25 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
   const ctl = { runId };
   active.set(id, ctl);
   const finishFail = (kind, details) => { setWriter(id, runId, { state: 'failed', finishedAt: now(), error: details, diagnostic: diagnose(kind, details, route) }); if (active.get(id) === ctl) active.delete(id); };
+  // the instructions for this task come from the project's selected skills only (selection order = priority)
+  const task = action === 'scenes' ? 'scenes' : action === 'fit' ? 'fit' : 'story';
+  const pack = instructionPack(projectSkills(p0), task, route);
+  if (!pack.skills.length) {
+    const d = diagnose('not_configured', `None of this project's selected skills (${projectSkills(p0).join(', ')}) gives ${task === 'scenes' ? 'scene planning' : 'story writing'} instructions${pack.skipped.length ? ` (${pack.skipped.map((x) => `${x.name}: ${x.why}`).join('; ')})` : ''}. Add a story skill such as roblox-in-this-town in Production Skills.`, route);
+    const st = { state: 'failed', action, at: now(), finishedAt: now(), error: d.details, diagnostic: d, runId: crypto.randomUUID() };
+    const p = getProject(id); p.storyWriter = st; saveProject(p);
+    return st;
+  }
+  const what = { story: 'story', scenes: 'scene plan', fit: 'length fit' }[task];
   const record = (meta) => updateRecord(id, (r) => {
-    markLoaded(r, verifyRequiredSkills());
-    markUsed(r, 'roblox-in-this-town', { what: 'story', how: meta.how, evidence: meta.evidence });
-    if (meta.reels) markUsed(r, 'roblox-reels', { what: 'script shape', how: 'roblox-reels Workflow step 1 (rule story shape)', evidence: meta.evidence });
+    markLoaded(r, verifyRequiredSkills(getProject(id)));
+    for (const name of meta.skills) markUsed(r, name, { what, how: meta.how, evidence: meta.evidence, files: meta.files.filter((f) => f.startsWith(`${name}/`)) });
+    r.instructions = { ...(r.instructions || {}), [task]: { at: now(), route, skills: meta.skills, files: meta.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts } };
   });
 
   if (route === 'claude-code') {
-    const prompt = ['Required workflow, in this order:', '1. Use the Skill tool to load the skill "roblox-in-this-town". Then Read its references/story.md, references/viral_patterns.md and references/directing.md.', '2. Use the Skill tool to load the skill "roblox-reels".', 'Do not create or edit any files.', brief(p, action)].join('\n');
+    const refs = pack.files.filter((f) => !f.endsWith('/SKILL.md'));
+    const prompt = ['Required workflow, in this order:', ...pack.skills.map((n, i) => `${i + 1}. Use the Skill tool to load the skill "${n}".${refs.some((f) => f.startsWith(`${n}/`)) ? ` Then Read its ${refs.filter((f) => f.startsWith(`${n}/`)).map((f) => f.slice(n.length + 1)).join(', ')}.` : ''}`), pack.text.slice(0, pack.text.indexOf('=====')).trim(), 'Do not create or edit any files.', brief(p, action)].join('\n');
     const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--allowedTools', 'Skill', 'Read', 'Glob', 'Grep', '--disallowedTools', 'Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch', '--no-session-persistence'];
     const child = spawn('claude', args, { cwd: ROOT, env: cleanEnv(), windowsHide: true, shell: false });
     ctl.child = child;
@@ -243,17 +255,16 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
       const out = String(ev.result || ev.text || '');
       let json = null; try { json = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { /* checked */ }
       if (!(action === 'scenes' ? json?.scenes : json?.script)) return finishFail(classifyCli(out), out.slice(0, 300) || 'no answer');
-      const usedTown = ev.skills.some((s) => s.includes('roblox-in-this-town')) || ev.reads.some((f) => f.includes('roblox-in-this-town/'));
-      if (!usedTown) return finishFail('invalid_response', 'The CLI did not load the roblox-in-this-town skill, so its script was rejected.');
+      const notLoaded = pack.skills.filter((n) => !ev.skills.some((s) => s === n || s.endsWith(`:${n}`)) && !ev.reads.some((f) => f.includes(`/${n}/`)));
+      if (notLoaded.length) return finishFail('invalid_response', `The CLI did not load the selected skill${notLoaded.length > 1 ? 's' : ''} ${notLoaded.join(', ')}, so its answer was rejected.`);
       const r = accept(action, id, runId, json, { action, provider: `Claude Code CLI ${st.cli} with project skills`, skills: ev.skills, files: ev.reads, route });
       if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
-      if (r.ok) record({ how: 'Claude Code CLI loaded the skill and its references to write the script', evidence: `skills invoked: ${ev.skills.join(', ') || 'none'}; files read: ${ev.reads.map((f) => f.split('/').slice(-2).join('/')).join(', ') || 'none'}`, reels: ev.skills.some((s) => s.includes('roblox-reels')) });
+      if (r.ok) record({ skills: pack.skills, files: ev.reads.map((f) => f.slice(f.indexOf('.claude/skills/') + 15)).filter((f) => !f.startsWith('/')), how: 'Claude Code CLI loaded each selected skill with the Skill tool and read its references', evidence: `skills invoked: ${ev.skills.join(', ') || 'none'}; files read: ${ev.reads.map((f) => f.split('/').slice(-2).join('/')).join(', ') || 'none'}` });
       if (active.get(id) === ctl) active.delete(id);
     });
   } else {
     const ac = new AbortController();
     ctl.abort = ac;
-    const pack = skillPack(packFor(route, action));
     const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
     (async () => {
       try {
@@ -261,9 +272,9 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
         if (ctl.cancelled) return;
         let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
         if (!(action === 'scenes' ? json?.scenes : json?.script)) return finishFail('invalid_response', `${TEXT_PROVIDERS[route].name} answered without a ${action === 'scenes' ? 'scene plan' : 'script'}.`);
-        const r = accept(action, id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI) with skill files`, skills: [], files: pack.files, route });
+        const r = accept(action, id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI) with skill files`, skills: pack.skills, files: pack.files, route });
         if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
-        if (r.ok) record({ how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} as the writing rules (no agent ran the skill)`, evidence: action === 'scenes' ? 'scene plan' : `${r.words} words`, reels: true });
+        if (r.ok) record({ skills: pack.skills, files: pack.files, how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} as the ${what} rules${pack.detail.some((d) => d.truncated || d.omitted) ? ` (shortened to fit: ${pack.detail.filter((d) => d.truncated || d.omitted).map((d) => `${d.file}${d.omitted ? ' left out' : ' cut'}`).join(', ')})` : ''}`, evidence: action === 'scenes' ? 'scene plan' : `${r.words} words` });
         if (active.get(id) === ctl) active.delete(id);
       } catch (e) {
         if (ctl.cancelled || e.kind === 'cancelled') return;
