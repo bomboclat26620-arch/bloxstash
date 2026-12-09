@@ -1,5 +1,5 @@
 // Video/file storage for the online hub.
-// Supabase Storage (Free: 1 GB, private bucket) when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set: the render agent
+// Supabase Storage (Free: 1 GB in all, 50 MB per file, private bucket) when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set: the render agent
 // uploads straight to Supabase with one-time signed upload URLs, and people download with short-lived signed URLs, so
 // videos never pass through the hub (Vercel bandwidth stays small). Endpoints as in supabase/storage-js.
 // Without Supabase (testing on this PC): a local folder, with HMAC-signed URLs served by the hub itself.
@@ -26,7 +26,7 @@ export function makeStorage({ url = process.env.SUPABASE_URL, key = process.env.
       async init() {
         if (keyKind === 'publishable' || keyKind === 'anon') throw new Error(`SUPABASE_SERVICE_ROLE_KEY is the ${keyKind === 'anon' ? 'anon (public)' : 'publishable'} key. Use the secret key (sb_secret_...) or the legacy service_role key from Supabase > Project Settings > API Keys.`);
         try { await call(`/bucket/${bucket}`); return; } catch (e) { if (e.status !== 400 && e.status !== 404) throw e; }
-        await call('/bucket', { method: 'POST', body: JSON.stringify({ id: bucket, name: bucket, public: false, file_size_limit: 200 * 1024 * 1024 }) });
+        await call('/bucket', { method: 'POST', body: JSON.stringify({ id: bucket, name: bucket, public: false, file_size_limit: 50 * 1024 * 1024 }) });
       },
       async uploadUrl(p) { const d = await call(`/object/upload/sign/${bucket}/${p}`, { method: 'POST', headers: { 'x-upsert': 'true' }, body: '{}' }); return { url: base + d.url, method: 'PUT' }; },
       async downloadUrl(p, name, seconds = 3600) { const d = await call(`/object/sign/${bucket}/${p}`, { method: 'POST', body: JSON.stringify({ expiresIn: seconds }) }); return encodeURI(base + d.signedURL) + (name ? `&download=${encodeURIComponent(name)}` : ''); },

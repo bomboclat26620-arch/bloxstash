@@ -40,6 +40,7 @@ function worker(method, p, body) {
 async function upload(jobId, name, file, type) {
   const { url, method } = await hub('/agent/upload-url', { jobId, name });
   const buf = fs.readFileSync(file);
+  if (buf.length > 50 * 1024 * 1024) throw new Error(`upload ${name}: the file is ${(buf.length / 1048576).toFixed(1)} MB and Supabase Free allows 50 MB per file. The video is kept on this PC (Download Center).`);
   const r = await fetch(url, { method, headers: { 'Content-Type': type, 'x-upsert': 'true', 'cache-control': 'max-age=3600' }, body: buf });
   if (!r.ok) throw new Error(`upload ${name}: ${r.status} ${(await r.text()).slice(0, 160)}`);
   return { name, size: buf.length };

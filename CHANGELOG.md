@@ -3,6 +3,11 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.1.2 - 2026-12-09
+- Fix: the private storage bucket could never be created, because it asked for a 200 MB file limit and Supabase Free
+  allows 50 MB per file. It now uses 50 MB, so uploads, downloads and backups work; the waiting database update
+  (with its backup first) runs on the next start. The PC says clearly if a file is over 50 MB.
+
 ## v1.1.1 - 2026-12-09
 - The site keeps running when the storage bucket cannot be made or a backup cannot be saved; the database change
   then waits, and /healthz and Owner Control name the exact problem (for example the wrong Supabase key type).
