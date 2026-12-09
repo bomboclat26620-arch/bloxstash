@@ -90,3 +90,4 @@ Do not create a second video-generation architecture.
 Engine roblox-reels · story skill roblox-in-this-town · caption skill captions · Roblox Studio disabled ·
 style Classic Roblox Story Cinematic · 50-60 s (default 55) · 30 fps · 9:16 · 1080x1920 default ·
 Remotion + three.js + FFmpeg. Enforced in the worker (`duration.js`, `style.js`, `production.js`), not only in the UI.
+trigger redeploy
