@@ -7,7 +7,7 @@
   "functions": {
     "api/hub.mjs": {
       "maxDuration": 60,
-      "includeFiles": "{.claude/skills/roblox-reels/**,.claude/skills/roblox-in-this-town/**,.claude/skills/captions/**}"
+      "includeFiles": "{.claude/skills/roblox-reels/**,.claude/skills/roblox-in-this-town/**,.claude/skills/captions/**,.claude/skills/.roblox-reels-source.json}"
     }
   },
   "rewrites": [

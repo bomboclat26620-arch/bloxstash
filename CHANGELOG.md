@@ -3,6 +3,16 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.3.0 - 2026-12-09
+- Characters on the website: the cast with a quick sketch of each look; create and edit (name, role, personality,
+  Kokoro voice, style, skin/hair/shirt/pants/hat colours, hair, top, bottom, shared or private). The render PC saves
+  each edit into the library the 3D renderer uses; the page shows "waiting for the PC", then the result.
+- Worlds: every 3D town with its places; "Make my version" copies a world with a new name and new place signs.
+- Skills: the three production skills on the website (source, commit, license, what they are used for) and every
+  skill installed on the render PC (repository, version, files, status), reported by the PC.
+- Schedule: Month, Week, Day and List views with exact times in Asia/Jakarta by default (other zones selectable);
+  plan, move, cancel, restore and delete posts of your own videos. Home shows upcoming posts.
+
 ## v1.2.0 - 2026-12-09
 - Home: real numbers for each member (projects, finished videos, rendering, stories, characters, worlds, Radar
   references, AI providers ready), recent videos and projects, system status (database, storage, render PC, story

@@ -23,6 +23,7 @@ import { skillPack, brief } from '../local-worker/story-writer.js';
 import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
 import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
+import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,7 +48,7 @@ const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KE
 const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
-let radar;
+let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
 let db, auth, store, google, owner, storageProblem = null, migrationProblem = null;
@@ -90,6 +91,8 @@ async function boot() {
   owner = makeOwner({ db, auth, store, agentInfo });
   for (const stmt of RADAR_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt); // new tables only
   radar = makeRadar({ db, keyFor, chatFor });
+  for (const stmt of WORKSPACE_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  ws = makeWorkspace({ db, libSnapshot, metaGet });
   // schema changes are additive (an older release still runs) and the data is backed up first
   await stage('database', async () => {
     const cur = Number(JSON.parse((await db.one("SELECT v FROM meta WHERE k='schema_version'"))?.v || '1'));
@@ -288,7 +291,7 @@ async function apiRoutes(req, res, url, u) {
   let x;
   if (p.startsWith('/api/owner/')) return ownerRoutes(req, res, p, m, u);
   if (p === '/api/me') return send(res, 200, { user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
-  if (p === '/api/library') { const l = await libSnapshot(); return send(res, 200, { characters: l.characters.map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
+  if (p === '/api/library') { const l = await libSnapshot(), vis = (x) => !x.ownerId || x.ownerId === u.id || x.shared; return send(res, 200, { characters: l.characters.filter(vis).map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.filter(vis).map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
   if (p === '/api/projects' && m === 'GET') { const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]); return send(res, 200, await Promise.all(rows.map((r) => view(u, { ...r, data: JSON.parse(r.data) })))); }
   if (p === '/api/projects' && m === 'POST') {
     editor(); const b = await body(req); const lib = await libSnapshot();
@@ -346,6 +349,19 @@ async function apiRoutes(req, res, url, u) {
     pr.data.script = v.script; pr.data.scriptSource = 'restore'; if (pr.status === 'story_approved') pr.status = 'draft';
     return send(res, 200, await view(u, await saveP(pr)));
   }
+  // ---- Characters and Worlds (edits are applied by the render PC to the library the renderer uses)
+  if (p === '/api/workspace/library' && m === 'GET') return send(res, 200, await ws.library(u));
+  if (p === '/api/characters' && m === 'POST') return send(res, 200, await ws.saveCharacter(u, await body(req)));
+  if (p === '/api/worlds/duplicate' && m === 'POST') return send(res, 200, await ws.duplicateWorld(u, await body(req)));
+  if ((x = p.match(/^\/api\/library-changes\/([\w-]{36})$/)) && m === 'DELETE') { await ws.dismiss(u, x[1]); return send(res, 200, { ok: true }); }
+  if (p === '/api/skills' && m === 'GET') return send(res, 200, await ws.skills());
+  // ---- Schedule (a posting plan per member, in their time zone; posting itself arrives with Auto Post)
+  if (p === '/api/schedule' && m === 'GET') return send(res, 200, { items: await ws.listSchedule(u, STR(url.searchParams.get('from') || '0000', 30), STR(url.searchParams.get('to') || '9999', 30)), platforms: PLATFORMS });
+  if (p === '/api/schedule' && m === 'POST') return send(res, 200, await ws.saveSchedule(u, await body(req)));
+  if ((x = p.match(/^\/api\/schedule\/([\w-]{36})$/))) {
+    if (m === 'PUT') return send(res, 200, await ws.saveSchedule(u, await body(req), x[1]));
+    if (m === 'DELETE') { await ws.deleteSchedule(u, x[1]); return send(res, 200, { ok: true }); }
+  }
   // ---- Radar (each member's saved references and analyses are private)
   if (p === '/api/radar/categories') return send(res, 200, { categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])) });
   if (p === '/api/radar/search' && m === 'GET') return send(res, 200, await radar.search(u, Object.fromEntries(url.searchParams)));
@@ -386,7 +402,7 @@ async function apiRoutes(req, res, url, u) {
         rendering: mine.filter((r) => ['queued_preview', 'rendering_preview', 'queued_final', 'rendering'].includes(r.status)).length, stories: mine.filter((r) => JSON.parse(r.data).script).length,
         characters: lib.characters.length, worlds: lib.worlds.length, radarSaved: Number((await db.one('SELECT COUNT(*) AS n FROM radar_saved WHERE user_id=$1', [u.id])).n),
         providers: Object.values(keys).filter((k) => k.status?.state === 'connected' || k.sharedByOwner).length },
-      recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
+      upcoming: await ws.upcoming(u), recentVideos, recentProjects: list.map((pv) => ({ id: pv.id, title: pv.title, status: pv.status, updatedAt: pv.updatedAt, owner: pv.mine ? 'You' : pv.ownerName || 'a member' })),
       system: { database: { ok: true, ms: dbMs }, storage: { ok: !storageProblem, problem: storageProblem }, renderPc: await agentInfo(), skills,
         ai: Object.entries(keys).filter(([k]) => TEXT_PROVIDERS[k]).map(([k, v]) => ({ id: k, name: TEXT_PROVIDERS[k].name, state: v.sharedByOwner ? 'shared by owner' : v.status?.state || 'saved, not tested' })) },
     });
@@ -428,6 +444,9 @@ async function agentRoutes(req, res, url) {
   await metaSet('agent', { seen: now(), name: STR(b.agent || (await metaGet('agent', {}))?.name, 60) });
   // a restarted agent takes back its unfinished jobs at once (it reattaches to renders still running on the PC)
   if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
+  if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
+  if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
+  if (p === '/agent/library-result') { await ws.agentResult(STR(b.id, 60), !!b.ok, b.error); return send(res, 200, { ok: true }); }
   if (p === '/agent/hello') { if (b.library) await metaSet('library', { characters: (b.library.characters || []).slice(0, 200), worlds: (b.library.worlds || []).slice(0, 50), at: now() }); return send(res, 200, { ok: true }); }
   if (p === '/agent/claim') {
     // leases: a job whose agent vanished goes back to the queue (at most 3 attempts), so nothing is lost or run twice

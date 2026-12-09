@@ -104,11 +104,33 @@ async function runJob({ job, project, library }) {
   } catch (e) { await fail(job.kind, e.message).catch(() => {}); }
 }
 
+/** the installed skills on this PC, without local paths (shown on the website's Skills page) */
+async function pcSkills() {
+  try { const r = await worker('GET', '/api/skills-hub'); return (r.skills || []).map((k) => ({ name: k.name, title: k.title, description: k.description, version: k.version, commit: k.source?.commit || k.commit || null, enabled: k.enabled, mandatory: k.mandatory, valid: k.valid, problems: k.problems, files: k.files, repo: k.source?.repo || null, url: k.source?.url || null, installedAt: k.installedAt || k.source?.installedAt || null })); }
+  catch { return null; }
+}
+/** character / world edits queued on the website -> this PC's library (the one the renderer uses) */
+async function applyLibraryChanges() {
+  const { changes } = await hub('/agent/library-changes');
+  if (!changes?.length) return false;
+  for (const c of changes) {
+    try {
+      const lib = await worker('GET', '/api/library'), key = c.kind === 'world' ? 'worlds' : 'characters';
+      const list = lib[key].filter((x) => x.id !== c.item.id).concat([c.item]);
+      const out = await worker('PUT', '/api/library', { [key]: list });
+      if (!out[key].some((x) => x.id === c.item.id)) throw new Error(`the library did not accept this ${c.kind}`);
+      await hub('/agent/library-result', { id: c.id, ok: true }); log(`${c.kind} "${c.item.name}" saved to the library`);
+    } catch (e) { await hub('/agent/library-result', { id: c.id, ok: false, error: e.message }).catch(() => {}); log(`${c.kind} "${c.item?.name}" not saved: ${e.message}`); }
+  }
+  return true;
+}
+
 log(`BloxStash render agent on ${NAME}: hub ${HUB}`);
 let lastLib = 0, first = true;
 for (;;) {
   try {
-    if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
+    if (await applyLibraryChanges()) lastLib = 0; // edits made on the website: apply them here, then sync at once
+    if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
     const c = await hub('/agent/claim');
     if (c.job) await runJob(c);
     else await sleep(15000);

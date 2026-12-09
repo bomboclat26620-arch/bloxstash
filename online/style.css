@@ -193,3 +193,32 @@ td select { padding: 6px 8px; width: auto; }
 .radar-card .vbody { gap: 4px; }
 .analysis-box { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); grid-template-columns: 88px 1fr; }
 @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+
+/* ------------------------------------------------------------------ Characters, Worlds, Skills, Schedule */
+.char-card { display: grid; grid-template-columns: 70px 1fr; gap: 12px; align-items: start; }
+.char-card h4 { font-size: 15px; margin-bottom: 4px; }
+.char-card .fine { margin-top: 4px; }
+.char-grid { display: grid; grid-template-columns: 120px 1fr; gap: 18px; margin-top: 10px; }
+.fig-box { background: radial-gradient(circle at 50% 30%, #2a1a4d, #101017 75%); border-radius: 14px; display: grid; place-items: center; padding: 12px; align-self: start; }
+.form-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.colors { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.colors input[type="color"] { padding: 2px; height: 38px; cursor: pointer; }
+.sky { height: 90px; border-radius: 12px; display: flex; align-items: flex-end; padding: 8px; }
+.sky span { background: rgba(10, 10, 15, 0.6); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; }
+.sched-head { gap: 8px; flex-wrap: wrap; }
+.seg { display: flex; background: #12121b; border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.seg button { background: transparent; color: var(--muted); padding: 7px 11px; border-radius: 8px; font-size: 12px; }
+.seg button.on { background: var(--purple); color: #fff; }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-h { color: var(--muted); font-size: 11px; font-weight: 700; padding: 4px 6px; }
+.cal-d { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 92px; padding: 6px; display: flex; flex-direction: column; gap: 3px; cursor: pointer; min-width: 0; }
+.cal.week .cal-d { min-height: 260px; }
+.cal-d > span { font-size: 11px; color: #cfcfda; font-weight: 700; }
+.cal-d.today { border-color: var(--purple); }
+.cal-d.out { opacity: 0.45; }
+.sched-chip { display: block; width: 100%; text-align: left; font-size: 10.5px; padding: 3px 6px; border-radius: 6px; background: rgba(124, 58, 237, 0.25); color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sched-chip.p-youtube { background: rgba(239, 68, 68, 0.3); } .sched-chip.p-tiktok { background: rgba(34, 211, 238, 0.22); } .sched-chip.p-instagram { background: rgba(236, 72, 153, 0.28); }
+.sched-chip.cancelled { text-decoration: line-through; opacity: 0.55; }
+.sched-row { padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+@media (max-width: 900px) { .char-grid, .form-2, .form-3 { grid-template-columns: 1fr; } .colors { grid-template-columns: repeat(3, 1fr); } .cal-d { min-height: 64px; } }

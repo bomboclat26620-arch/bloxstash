@@ -53,11 +53,11 @@ async function boot() {
 window.addEventListener('hashchange', () => { if (ME) route(); });
 
 // ------------------------------------------------------------------ shell
-const TITLES = { home: ['Home', 'Your workspace at a glance, from real data.'], radar: ['Radar', 'Roblox story inspiration from YouTube: save, analyse, create your own version.'], videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
+const TITLES = { characters: ['Characters', 'Your blocky cast. Saved by the render PC into the library the 3D renderer uses.'], worlds: ['Worlds', 'The 3D towns your stories happen in.'], skills: ['Skills', 'The production skills behind every story and video.'], schedule: ['Schedule', 'Plan when each video goes out. Default time zone: Asia/Jakarta.'], home: ['Home', 'Your workspace at a glance, from real data.'], radar: ['Radar', 'Roblox story inspiration from YouTube: save, analyse, create your own version.'], videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
 function shell(tab, inner, title) {
   onClick = null; onChange = null;
   const a = ME.agent, [t, sub] = title || TITLES[tab] || TITLES.videos;
-  const nav = [['home', '⌂', 'Home'], ['radar', '◈', 'Radar'], ['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
+  const nav = [['home', '⌂', 'Home'], ['radar', '◈', 'Radar'], ['maker', '▤', 'Video Maker'], ['videos', '▶', 'My Videos'], ['characters', '☺', 'Characters'], ['worlds', '⌖', 'Worlds'], ['schedule', '▦', 'Schedule'], ['skills', '✦', 'Skills'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
   const pc = `<span class="pc-pill ${a.online ? 'on' : 'off'}" title="Videos render on the owner's PC"><i></i>${a.online ? 'Render PC online' : 'Render PC offline'}</span>`;
   app.innerHTML = `<div class="shell"><aside id="sidebar">${BRAND}
     ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
@@ -81,6 +81,10 @@ async function route() {
   if (tab === 'owner') return ownerPage();
   if (tab === 'videos') return videosPage();
   if (tab === 'radar') return radarPage();
+  if (tab === 'characters') return charactersPage();
+  if (tab === 'worlds') return worldsPage();
+  if (tab === 'skills') return skillsPage();
+  if (tab === 'schedule') return schedulePage();
   return homePage();
 }
 
@@ -252,7 +256,7 @@ async function homePage() {
   let h; try { h = await api('/api/home'); } catch (e) { return shell('home', `<p class="callout bad">${esc(e.message)}</p>`); }
   const s = h.stats, sys = h.system, ok = (v, t) => `<span class="badge ${v ? 'ok' : 'warn'}">${esc(t || (v ? 'OK' : 'Check'))}</span>`;
   const tile = (n, l) => `<div class="card stat"><b>${esc(n)}</b><span>${esc(l)}</span></div>`;
-  const qa = [['#/new', '✦', 'New Story'], ['#/maker', '▤', 'Open Video Maker'], ['#/radar', '◈', 'Open Radar'], ['#/ai', '⌁', 'Connect AI']];
+  const qa = [['#/new', '✦', 'New Story'], ['#/maker', '▤', 'Open Video Maker'], ['#/radar', '◈', 'Open Radar'], ['#/skills', '✧', 'Skills'], ['#/schedule', '▦', 'Schedule'], ['#/ai', '⌁', 'Connect AI']];
   shell('home', `<div class="hero"><div><span class="eyebrow">${esc(new Date(h.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</span>
       <h2>Welcome back, ${esc(h.user.name)}.</h2><p>BloxStash workspace · ${esc(h.user.role)}. Write a story, let your render PC turn it into a 55-second 3D video, then download it.</p>
       <div class="row">${ME.user.role === 'viewer' ? '' : '<a class="btn" href="#/new">+ New Video</a>'}<a class="btn ghost" href="#/radar">Scan Radar</a></div></div>
@@ -261,7 +265,8 @@ async function homePage() {
     <div class="owner-grid">
       <div class="card"><span class="eyebrow">Recent videos</span>${h.recentVideos.length ? `<div class="vgrid">${h.recentVideos.map((v) => `<a class="vcard" href="#/p/${v.id}"><div class="vthumb">${v.thumb ? `<img src="${esc(v.thumb)}" alt="" loading="lazy">` : '<span class="ph">🎬</span>'}</div><div class="vbody"><h4>${esc(v.title)}</h4><span class="fine">${v.duration ? `${esc(v.duration)} s · ` : ''}${esc(new Date(v.at).toLocaleDateString())}</span></div></a>`).join('')}</div>` : '<p class="fine">No finished videos yet.</p>'}
         <span class="eyebrow" style="margin-top:16px">Recent projects</span>${h.recentProjects.map((p) => `<a class="vm-item" href="#/p/${p.id}" style="margin-top:6px">${esc(p.title)}<small>${esc((STATUS[p.status] || [p.status])[0])} · ${esc(p.owner)} · ${esc(new Date(p.updatedAt).toLocaleString())}</small></a>`).join('') || '<p class="fine">No projects yet.</p>'}</div>
-      <div class="card"><span class="eyebrow">System status</span><table>
+      <div class="card"><span class="eyebrow">Upcoming posts</span>${h.upcoming.length ? h.upcoming.map((x) => `<a class="vm-item" href="#/schedule" style="margin-top:6px">${esc(x.title)}<small>${esc(x.platform)} · ${esc(new Date(x.at).toLocaleString(undefined, { timeZone: x.zone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} (${esc(x.zone)})</small></a>`).join('') : '<p class="fine">Nothing scheduled. <a href="#/schedule">Open Schedule</a></p>'}
+        <span class="eyebrow" style="margin-top:16px">System status</span><table>
         <tr><td>Database</td><td>${esc(sys.database.ms)} ms</td><td>${ok(sys.database.ok)}</td></tr>
         <tr><td>Video storage and downloads</td><td>${sys.storage.problem ? esc(sys.storage.problem) : 'ready'}</td><td>${ok(sys.storage.ok)}</td></tr>
         <tr><td>Render PC (3D video)</td><td>${sys.renderPc.online ? esc(sys.renderPc.pcName || 'online') : 'offline: videos wait in the queue'}</td><td>${ok(sys.renderPc.online, sys.renderPc.online ? 'Online' : 'Offline')}</td></tr>
@@ -311,6 +316,126 @@ async function radarPage() {
       if (a === 'create') { b.disabled = true; b.textContent = 'Writing your version…'; const p = await api(`/api/radar/${id}/create`, 'POST', {}); toast('Your own version is in the Video Maker'); location.hash = `#/p/${p.id}`; }
     } catch (er) { toast(er.message); b.disabled = false; if (a === 'analyze') b.textContent = 'Analyze'; if (a === 'create') b.textContent = 'Create My Version'; }
   };
+}
+
+// ------------------------------------------------------------------ Characters (applied by the render PC to its library)
+const fig = (l = {}, s = 1) => `<svg class="fig" viewBox="0 0 60 100" width="${60 * s}" height="${100 * s}" aria-hidden="true">
+  <rect x="17" y="6" width="26" height="24" rx="5" fill="${esc(l.skin)}"/><rect x="15" y="2" width="30" height="${l.hairStyle === 'bald' ? 0 : 10}" rx="4" fill="${esc(l.hair)}"/>
+  ${['long', 'pony', 'straight', 'curly'].includes(l.hairStyle) ? `<rect x="15" y="8" width="5" height="20" rx="2" fill="${esc(l.hair)}"/><rect x="40" y="8" width="5" height="20" rx="2" fill="${esc(l.hair)}"/>` : ''}
+  <circle cx="25" cy="17" r="2" fill="#1a1a22"/><circle cx="35" cy="17" r="2" fill="#1a1a22"/><rect x="26" y="23" width="8" height="2" rx="1" fill="#1a1a22"/>
+  <rect x="15" y="32" width="30" height="30" rx="3" fill="${esc(l.shirt)}"/><rect x="5" y="33" width="9" height="27" rx="3" fill="${esc(l.shirt)}"/><rect x="46" y="33" width="9" height="27" rx="3" fill="${esc(l.shirt)}"/>
+  <rect x="5" y="56" width="9" height="7" rx="2" fill="${esc(l.skin)}"/><rect x="46" y="56" width="9" height="7" rx="2" fill="${esc(l.skin)}"/>
+  <rect x="15" y="63" width="14" height="32" rx="3" fill="${esc(l.pants)}"/><rect x="31" y="63" width="14" height="32" rx="3" fill="${esc(l.pants)}"/></svg>`;
+const pendingHTML = (list, kind) => list.filter((c) => c.kind === kind).map((c) => `<div class="callout ${c.state === 'failed' ? 'bad' : ''}"><b>${esc(c.item.name)}</b> · ${c.state === 'failed' ? `not saved: ${esc(c.error || '')}` : ME.agent.online ? 'being saved to the library by the render PC…' : 'waits for the render PC (offline); it is saved as soon as the PC is on'} <button class="ghost small" data-a="dismiss" data-id="${c.id}">${c.state === 'failed' ? 'Dismiss' : 'Cancel'}</button></div>`).join('');
+async function charactersPage(editId = null) {
+  const L = await api('/api/workspace/library'), ch = L.choices;
+  const edit = editId === 'new' ? { role: 'friend', voice: 'af_heart', look: { skin: '#e8b48f', shirt: '#4f7cff', pants: '#3d4352', hair: '#3b2a20', hat: '#a07c5b', hairStyle: 'short', archetype: 'story', top: 'tshirt', bottom: 'pants' } } : L.characters.find((c) => c.id === editId);
+  const opt = (list, cur) => list.map((v) => `<option ${v === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  const form = edit ? `<div class="card char-form"><div class="row"><h3 style="margin:0">${edit.id ? `Edit ${esc(edit.name)}` : 'New character'}</h3><span class="spacer"></span><button class="ghost small" data-a="close">Close</button></div>
+    <form id="cf" class="char-grid"><div class="fig-box" id="figbox">${fig(edit.look, 1.6)}</div><div>
+      <div class="form-2"><label><span>Name</span><input name="name" value="${esc(edit.name || '')}" required maxlength="40"></label><label><span>Role</span><select name="role">${opt(ch.role, edit.role)}</select></label></div>
+      <label><span>Personality</span><input name="personality" value="${esc(edit.personality || '')}" maxlength="120" placeholder="curious, loyal, a bit dramatic"></label>
+      <div class="form-2"><label><span>Voice (Kokoro)</span><select name="voice">${opt(ch.voice, edit.voice)}</select></label><label><span>Style</span><select name="archetype">${opt(ch.archetype, edit.look.archetype)}</select></label></div>
+      <div class="colors">${['skin', 'hair', 'shirt', 'pants', 'hat'].map((k) => `<label><span>${k}</span><input type="color" name="${k}" value="${esc(edit.look[k] || '#888888')}"></label>`).join('')}</div>
+      <div class="form-3"><label><span>Hair</span><select name="hairStyle">${opt(ch.hairStyle, edit.look.hairStyle)}</select></label><label><span>Top</span><select name="top">${opt(ch.top, edit.look.top || 'tshirt')}</select></label><label><span>Bottom</span><select name="bottom">${opt(ch.bottom, edit.look.bottom || 'pants')}</select></label></div>
+      <label class="row"><input type="checkbox" name="shared" ${edit.shared ? 'checked' : ''}> Everyone here can use this character</label>
+      <div class="row" style="margin-top:8px"><button>Save character</button></div><p class="fine">Saved by the render PC into the library the 3D renderer uses (this preview is a flat sketch; the real look is 3D).</p></div></form></div>` : '';
+  shell('characters', `${pendingHTML(L.pending, 'character')}${form}
+    <div class="row"><span class="fine">${L.characters.length} characters${L.at ? ` · library from the render PC, ${esc(new Date(L.at).toLocaleString())}` : ''}</span><span class="spacer"></span>${ME.user.role === 'viewer' ? '' : '<button class="small" data-a="new">+ New character</button>'}</div>
+    ${L.characters.length ? `<div class="vgrid">${L.characters.map((c) => `<div class="card char-card">${fig(c.look)}<div><h4>${esc(c.name)}</h4><span class="badge">${esc(c.role)}</span><p class="fine">${esc(c.personality || '')}</p><p class="fine">voice ${esc(c.voice || '—')} · ${esc(c.look?.hairStyle || '')} hair${c.ownerName ? ` · by ${esc(c.ownerName)}` : ''}</p>${c.canEdit ? `<button class="ghost small" data-a="edit" data-id="${esc(c.id)}">Edit</button>` : ''}</div></div>`).join('')}</div>` : '<div class="card empty"><h3>No characters yet</h3><p>The library arrives when the owner\'s render PC connects.</p></div>'}`);
+  const f = $('#cf');
+  if (f) {
+    f.addEventListener('input', () => { const d = Object.fromEntries(new FormData(f)); $('#figbox').innerHTML = fig({ ...edit.look, ...d }, 1.6); });
+    f.addEventListener('submit', async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(f)); e.submitter.disabled = true;
+      try { await api('/api/characters', 'POST', { id: edit.id, name: d.name, role: d.role, personality: d.personality, voice: d.voice, shared: !!d.shared, look: { skin: d.skin, hair: d.hair, shirt: d.shirt, pants: d.pants, hat: d.hat, hairStyle: d.hairStyle, archetype: d.archetype, top: d.top, bottom: d.bottom } }); toast('Sent to the render PC: it saves the character to the library'); charactersPage(); }
+      catch (er) { toast(er.message); e.submitter.disabled = false; } });
+  }
+  onClick = async (e) => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
+    if (a === 'new') return charactersPage('new'); if (a === 'edit') return charactersPage(b.dataset.id); if (a === 'close') return charactersPage();
+    if (a === 'dismiss') { await api(`/api/library-changes/${b.dataset.id}`, 'DELETE').catch((er) => toast(er.message)); return charactersPage(); } };
+  if (L.pending.some((c) => c.state === 'pending' && c.kind === 'character')) timer = setInterval(async () => { const q = await api('/api/workspace/library').catch(() => null); if (q && q.pending.filter((c) => c.state === 'pending').length !== L.pending.filter((c) => c.state === 'pending').length) { clearInterval(timer); charactersPage(); } }, 6000);
+}
+
+// ------------------------------------------------------------------ Worlds
+async function worldsPage(fromId = null) {
+  const L = await api('/api/workspace/library'), from = fromId && L.worlds.find((w) => w.id === fromId);
+  const form = from ? `<div class="card"><div class="row"><h3 style="margin:0">New world from ${esc(from.name)}</h3><span class="spacer"></span><button class="ghost small" data-a="close">Close</button></div>
+    <form id="wf"><label><span>World name</span><input name="name" required maxlength="40" value="${esc(from.name)} 2"></label><span class="fine">Same streets and buildings; rename the places (their signs):</span>
+    <div class="form-3">${(from.locations || []).map((l, i) => `<label><span>Place ${i + 1}</span><input name="p${i}" maxlength="18" value="${esc(l)}"></label>`).join('')}</div>
+    <label class="row"><input type="checkbox" name="shared"> Everyone here can use this world</label><button>Create world</button></form></div>` : '';
+  shell('worlds', `${pendingHTML(L.pending, 'world')}${form}<p class="fine">Worlds are built in 3D on the render PC. Here you see them and make your own version of one with new place names; new layouts are made in the PC app.</p>
+    <div class="vgrid">${L.worlds.map((w) => `<div class="card"><div class="sky" style="background:linear-gradient(${esc(w.sky?.[0] || '#5f9be0')}, ${esc(w.sky?.[1] || '#dbe8f3')})"><span>${esc(w.kind || 'town')}</span></div><h4 style="margin-top:10px">${esc(w.name)}</h4><p class="fine">${esc((w.locations || []).join(' · '))}</p>${ME.user.role === 'viewer' ? '' : `<button class="ghost small" data-a="dup" data-id="${esc(w.id)}" style="margin-top:6px">Make my version</button>`}</div>`).join('')}</div>`);
+  $('#wf')?.addEventListener('submit', async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); e.submitter.disabled = true;
+    try { await api('/api/worlds/duplicate', 'POST', { from: from.id, name: d.name, shared: !!d.shared, places: (from.locations || []).map((_, i) => d[`p${i}`]) }); toast('Sent to the render PC: it saves the world to the library'); worldsPage(); }
+    catch (er) { toast(er.message); e.submitter.disabled = false; } });
+  onClick = async (e) => { const b = e.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'dup') return worldsPage(b.dataset.id); if (b.dataset.a === 'close') return worldsPage();
+    if (b.dataset.a === 'dismiss') { await api(`/api/library-changes/${b.dataset.id}`, 'DELETE').catch((er) => toast(er.message)); return worldsPage(); } };
+}
+
+// ------------------------------------------------------------------ Skills
+async function skillsPage() {
+  const s = await api('/api/skills');
+  const row = (k, where) => `<div class="card skill"><div class="story-head"><h3>${esc(k.title || k.name)}</h3>${k.mandatory ? '<span class="badge">Required</span>' : ''}${k.available === false || k.valid === false ? '<span class="badge bad">Problem</span>' : k.enabled === false ? '<span class="badge warn">Disabled</span>' : '<span class="badge ok">Ready</span>'}</div>
+    <p class="fine">${esc(k.description || '')}</p><dl class="props" style="margin-top:8px">${where === 'server' ? `<dt>Used for</dt><dd>${esc(k.usedFor || '')}</dd><dt>Source</dt><dd><a href="${esc(k.source)}" target="_blank" rel="noopener noreferrer">${esc(String(k.source || '').replace('https://github.com/', ''))}</a></dd><dt>Commit</dt><dd>${esc((k.commit || '—').slice(0, 7))}</dd><dt>License</dt><dd>${esc(k.license || '')}</dd>` : `<dt>Repository</dt><dd>${k.url ? `<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.repo || k.url)}</a>` : 'local'}</dd><dt>Version</dt><dd>${esc(k.version || (k.commit ? k.commit.slice(0, 7) : '—'))}</dd><dt>Files</dt><dd>${esc(k.files)}</dd>${k.installedAt ? `<dt>Installed</dt><dd>${esc(new Date(k.installedAt).toLocaleString())}</dd>` : ''}`}</dl>
+    ${(k.problems || []).length ? `<p class="fine" style="color:#fca5a5">${esc(k.problems.join(' · '))}</p>` : ''}${k.problem ? `<p class="fine" style="color:#fca5a5">${esc(k.problem)}</p>` : ''}</div>`;
+  shell('skills', `<span class="eyebrow">On the website (story writing for everyone)</span><div class="grid">${s.server.map((k) => row(k, 'server')).join('')}</div>
+    <span class="eyebrow" style="margin-top:8px">On the render PC (3D video, voice, captions, QA)</span>${s.pc ? `<p class="fine">${s.pc.length} skills · reported ${esc(new Date(s.pcAt).toLocaleString())}</p><div class="grid">${s.pc.map((k) => row(k, 'pc')).join('')}</div>` : '<p class="fine">The render PC has not reported its skills yet (it does when it connects).</p>'}
+    <p class="fine">Installing more skills from GitHub, updates and version history run on the render PC and arrive on this page in the next phase. The three required skills can never be removed.</p>`);
+}
+
+// ------------------------------------------------------------------ Schedule (Asia/Jakarta by default)
+const ZONES = ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Asia/Manila', 'Asia/Tokyo', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'UTC'];
+let SCHED = { view: 'month', day: null, zone: localStorage.getItem('bx.zone') || 'Asia/Jakarta' };
+const zparts = (d, zone) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).filter((p) => p.type !== 'literal').map((p) => [p.type, p.value]));
+const zday = (d, zone) => { const p = zparts(d, zone); return `${p.year}-${p.month}-${p.day}`; };
+/** wall-clock "YYYY-MM-DDTHH:MM" in a zone -> Date (UTC instant) */
+function zonedToUtc(local, zone) { const [d, t] = local.split('T'); const [Y, M, D] = d.split('-').map(Number), [h, mi] = t.split(':').map(Number); let g = Date.UTC(Y, M - 1, D, h, mi); for (let i = 0; i < 2; i++) { const p = zparts(new Date(g), zone); const seen = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute); g += Date.UTC(Y, M - 1, D, h, mi) - seen; } return new Date(g); }
+const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+async function schedulePage() {
+  const z = SCHED.zone, today = zday(new Date(), z); SCHED.day ||= today;
+  const d0 = SCHED.view === 'month' ? (() => { const f = `${SCHED.day.slice(0, 7)}-01`; const wd = new Date(`${f}T12:00:00Z`).getUTCDay(); return addDays(f, -((wd + 6) % 7)); })() : SCHED.view === 'week' ? addDays(SCHED.day, -((new Date(`${SCHED.day}T12:00:00Z`).getUTCDay() + 6) % 7)) : SCHED.day;
+  const days = SCHED.view === 'month' ? 42 : SCHED.view === 'week' ? 7 : SCHED.view === 'day' ? 1 : 60;
+  const start = SCHED.view === 'list' ? today : d0;
+  const from = zonedToUtc(`${start}T00:00`, z).toISOString(), to = zonedToUtc(`${addDays(start, days)}T00:00`, z).toISOString();
+  const [{ items, platforms }, projects] = await Promise.all([api(`/api/schedule?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), api('/api/projects')]);
+  const mine = projects.filter((p) => p.canWrite);
+  const time = (iso, zone) => new Date(iso).toLocaleString(undefined, { timeZone: zone, hour: '2-digit', minute: '2-digit' });
+  const full = (iso, zone) => new Date(iso).toLocaleString(undefined, { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const chip = (it) => `<button class="sched-chip ${it.state} p-${it.platform}" data-a="open" data-id="${it.id}" title="${esc(it.title)}">${esc(time(it.at, z))} ${esc(it.title)}</button>`;
+  const byDay = {}; for (const it of items) (byDay[zday(new Date(it.at), z)] ||= []).push(it);
+  const label = SCHED.view === 'month' ? new Date(`${SCHED.day}T12:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }) : SCHED.view === 'list' ? 'Next 60 days' : SCHED.view === 'day' ? new Date(`${SCHED.day}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }) : `Week of ${new Date(`${d0}T12:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })}`;
+  const head = `<div class="card row sched-head"><div class="seg">${[['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'List']].map(([v, l]) => `<button class="${SCHED.view === v ? 'on' : ''}" data-a="view" data-v="${v}">${l}</button>`).join('')}</div>
+    ${SCHED.view === 'list' ? '' : '<button class="ghost small" data-a="nav" data-v="-1">←</button><button class="ghost small" data-a="today">Today</button><button class="ghost small" data-a="nav" data-v="1">→</button>'}
+    <b>${esc(label)}</b><span class="spacer"></span><select id="zone" style="width:auto">${ZONES.map((x) => `<option ${x === z ? 'selected' : ''}>${x}</option>`).join('')}</select>${ME.user.role === 'viewer' ? '' : '<button class="small" data-a="add">+ Schedule a video</button>'}</div>`;
+  let body = '';
+  if (SCHED.view === 'month' || SCHED.view === 'week') body = `<div class="cal ${SCHED.view}">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((w) => `<div class="cal-h">${w}</div>`).join('')}${Array.from({ length: days }, (_, i) => { const d = addDays(d0, i); return `<div class="cal-d ${d === today ? 'today' : ''} ${SCHED.view === 'month' && d.slice(0, 7) !== SCHED.day.slice(0, 7) ? 'out' : ''}" data-a="dayview" data-v="${d}"><span>${+d.slice(8)}</span>${(byDay[d] || []).map(chip).join('')}</div>`; }).join('')}</div>`;
+  else body = `<div class="card">${items.length ? items.map((it) => `<div class="row sched-row" data-a="open" data-id="${it.id}"><span class="badge ${it.state === 'cancelled' ? 'bad' : 'ok'}">${esc(it.state)}</span><b>${esc(full(it.at, z))}</b><span>${esc(it.title)}</span><span class="fine">${esc(it.platformName)}${it.zone !== z ? ` · set in ${esc(it.zone)}` : ''}</span></div>`).join('') : `<p class="fine">Nothing scheduled ${SCHED.view === 'day' ? 'on this day' : 'in the next 60 days'}.</p>`}</div>`;
+  shell('schedule', `${head}${body}<div id="sform"></div><p class="fine">Times are shown in ${esc(z)}. This is your posting plan: publishing to YouTube, TikTok and Instagram happens by hand until Auto Post is connected (next phase); nothing is posted automatically yet.</p>`);
+  const form = (it = null) => {
+    if (!mine.length) return toast('Make a video first: only your own projects can be scheduled.');
+    const local = it ? (() => { const p = zparts(new Date(it.at), z); return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`; })() : `${SCHED.day}T19:00`;
+    $('#sform').innerHTML = `<div class="card"><h3>${it ? 'Edit scheduled post' : 'Schedule a video'}</h3><form id="sf"><div class="form-3"><label><span>Video</span><select name="projectId">${mine.map((p) => `<option value="${p.id}" ${it?.projectId === p.id ? 'selected' : ''}>${esc(p.title)}${p.status === 'done' ? '' : ' (not finished yet)'}</option>`).join('')}</select></label>
+      <label><span>Platform</span><select name="platform">${Object.entries(platforms).map(([k, l]) => `<option value="${k}" ${it?.platform === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label><label><span>Date and time (${esc(z)})</span><input type="datetime-local" name="at" value="${local}" required></label></div>
+      <label><span>Caption</span><textarea name="caption" maxlength="2200" style="min-height:80px">${esc(it?.caption || '')}</textarea></label>
+      <div class="row"><button>${it ? 'Save' : 'Schedule'}</button>${it ? `<button type="button" class="ghost" data-a="state" data-id="${it.id}" data-v="${it.state === 'cancelled' ? 'planned' : 'cancelled'}">${it.state === 'cancelled' ? 'Restore' : 'Cancel post'}</button><button type="button" class="danger" data-a="del" data-id="${it.id}">Delete</button>` : ''}<button type="button" class="ghost" data-a="closeform">Close</button></div></form></div>`;
+    $('#sf').addEventListener('submit', async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+      try { await api(it ? `/api/schedule/${it.id}` : '/api/schedule', it ? 'PUT' : 'POST', { projectId: d.projectId, platform: d.platform, caption: d.caption, zone: z, at: zonedToUtc(d.at, z).toISOString() }); toast(it ? 'Saved' : 'Scheduled'); schedulePage(); } catch (er) { toast(er.message); } });
+    $('#sform').scrollIntoView({ behavior: 'smooth' });
+  };
+  $('#zone').addEventListener('change', (e) => { SCHED.zone = e.target.value; localStorage.setItem('bx.zone', SCHED.zone); schedulePage(); });
+  onClick = async (e) => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
+    if (a === 'open') { e.stopPropagation(); return form(items.find((x) => x.id === b.dataset.id)); }
+    if (a === 'view') { SCHED.view = b.dataset.v; return schedulePage(); }
+    if (a === 'today') { SCHED.day = today; return schedulePage(); }
+    if (a === 'nav') { const n = +b.dataset.v; SCHED.day = SCHED.view === 'month' ? (() => { const d = new Date(`${SCHED.day.slice(0, 7)}-15T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); })() : addDays(SCHED.day, n * (SCHED.view === 'week' ? 7 : 1)); return schedulePage(); }
+    if (a === 'dayview') { SCHED.day = b.dataset.v; SCHED.view = 'day'; return schedulePage(); }
+    if (a === 'add') return form();
+    if (a === 'closeform') { $('#sform').innerHTML = ''; return; }
+    try {
+      if (a === 'state') { await api(`/api/schedule/${b.dataset.id}`, 'PUT', { state: b.dataset.v }); return schedulePage(); }
+      if (a === 'del') { if (!confirm('Delete this scheduled post?')) return; await api(`/api/schedule/${b.dataset.id}`, 'DELETE'); return schedulePage(); }
+    } catch (er) { toast(er.message); } };
 }
 
 async function membersPage() {
