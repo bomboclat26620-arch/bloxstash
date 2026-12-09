@@ -1,12 +1,7 @@
-# Only what the online hub needs goes to Vercel: online/, api/, server/, local-worker/, .claude/skills/, package files.
-video-engine/
-src/
-factory-skills/
+# Not needed online (keeps uploads small). Everything `npm run build` and the hub need stays included.
 tests/
 docs/
-public/
+factory-skills/
 .cache/
-*.bat
-*.ps1
-index.html
-vite.config.*
+video-engine/projects/
+video-engine/node_modules/
