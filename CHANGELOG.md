@@ -3,6 +3,14 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.7.2 - 2026-12-10
+- Fix: Radar "Create My Version" (and other AI calls on the website) failed with "EROFS: read-only file system ...
+  .secrets-key": an AI call that brings the member's own key no longer touches the PC app's local key store. The
+  website test suite now also runs with the deployed folder read-only, like Vercel.
+
+## v1.7.1 - 2026-12-10
+- The website's server runs in Sydney (syd1), next to the Supabase database (Washington cost 210 ms per query).
+
 ## v1.7.0 - 2026-12-10
 - Connect AI (PC app and website): "Save all keys" saves every typed key in one go; a Get key button and short steps
   for every provider; keys stay saved per member (encrypted on the server / PC worker), so signing out and in again

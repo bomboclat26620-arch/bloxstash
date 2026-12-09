@@ -4,7 +4,7 @@
 // invalid response.
 import { getSecret, updateMeta, publicProviders } from './secrets.js';
 // optional endpoint override (OpenAI-compatible base URL, e.g. a proxy); defaults are the official endpoints
-const baseOf = (id, ns) => publicProviders(ns).providers[id]?.base || TEXT_PROVIDERS[id]?.base;
+const baseOf = (id, ns, direct = null) => (direct ? null : publicProviders(ns).providers[id]?.base) || TEXT_PROVIDERS[id]?.base;
 // providers sometimes echo part of the key in their error text: never pass that on
 const scrub = (t) => String(t).replace(/\b(sk|gsk|AIza|xi|r8|key)[-_A-Za-z0-9*.]{6,}/g, '[key hidden]');
 import { now } from './projects.js';
@@ -95,7 +95,7 @@ export async function testProvider(id, model, ns = null, directKey = null) {
       result = { state: 'connected', detail: `Key valid; model ${r.name || r.id} available` };
     } else if (TEXT_PROVIDERS[id]) {
       const P = TEXT_PROVIDERS[id], m = model || P.model;
-      const r = await call(`${baseOf(id, ns)}/models`, { headers: { Authorization: `Bearer ${key}` } });
+      const r = await call(`${baseOf(id, ns, directKey)}/models`, { headers: { Authorization: `Bearer ${key}` } });
       const ids = (r.data || []).map((x) => x.id);
       if (ids.length && !ids.includes(m)) throw new ProviderError('not_found', `${causeOf('not_found')} "${m}" is not in this key's model list.`);
       result = { state: 'connected', detail: `Key valid; model ${m} available` };
@@ -116,7 +116,7 @@ export async function listModels(id, ns = null, directKey = null) {
     return (r.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('generateContent')).map((m) => ({ id: m.name.replace(/^models\//, ''), name: m.displayName, context: m.inputTokenLimit ?? null, maxOutput: m.outputTokenLimit ?? null, chat: true }));
   }
   if (!TEXT_PROVIDERS[id]) throw new ProviderError('not_found', 'Not a text provider');
-  const r = await call(`${baseOf(id, ns)}/models`, { headers: { Authorization: `Bearer ${key}` } });
+  const r = await call(`${baseOf(id, ns, directKey)}/models`, { headers: { Authorization: `Bearer ${key}` } });
   return (r.data || []).map((m) => ({ id: m.id, name: m.id, context: m.context_window ?? null, owner: m.owned_by || null, chat: !/embed|whisper|tts|dall-e|moderation|audio|image|transcribe|realtime|guard|orpheus|playai/i.test(m.id) })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -131,7 +131,7 @@ function countUsage(id, ns, usage) {
 /** one request to the provider: { text, usage: { input, output }, model, ms } (usage counted, daily limit enforced) */
 export async function chatFull(id, { system, user, model, signal, timeoutMs = 120000, ns = null, key: directKey = null, base = null, json = true, maxTokens = 16000 }) {
   const key = keyOr(id, ns, directKey);
-  const { u, limit } = usageOf(id, ns);
+  const { u, limit } = directKey ? { u: {}, limit: 0 } : usageOf(id, ns); // own key: no PC usage store (read-only disk online)
   if (!directKey && limit > 0 && (u.dayRequests || 0) >= limit) throw new ProviderError('rate_limit', `Daily limit reached: ${limit} requests to ${TEXT_PROVIDERS[id]?.name || id} today (set in Connect AI). Nothing was sent.`);
   const t0 = Date.now();
   let out;
@@ -150,7 +150,7 @@ export async function chatFull(id, { system, user, model, signal, timeoutMs = 12
     // Groq: no JSON mode (its server-side check rejects long answers from some models and the failed try still counts
     // against the free tier's tokens-per-minute) and a capped answer, because Groq counts the answer room in that limit.
     const groq = id === 'groq';
-    const req = (strict) => call(`${base || baseOf(id, ns)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: strict ? 0.9 : 0.7, ...(groq ? { max_tokens: Math.max(1200, Math.min(maxTokens, 7600 - Math.ceil((system.length + user.length) / 3.5))), ...(/gpt-oss/.test(model || P.model) ? { reasoning_effort: 'low' } : {}) } : {}), ...(strict && !groq ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
+    const req = (strict) => call(`${base || baseOf(id, ns, directKey)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: strict ? 0.9 : 0.7, ...(groq ? { max_tokens: Math.max(1200, Math.min(maxTokens, 7600 - Math.ceil((system.length + user.length) / 3.5))), ...(/gpt-oss/.test(model || P.model) ? { reasoning_effort: 'low' } : {}) } : {}), ...(strict && !groq ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
     let r;
     // Groq's JSON mode rejects some long answers server-side ("Failed to validate JSON", HTTP 400). The callers parse and
     // validate the JSON themselves, so one retry without JSON mode is safe; any other error is reported as it is.
