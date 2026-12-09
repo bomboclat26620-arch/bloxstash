@@ -42,7 +42,16 @@ CREATE TABLE IF NOT EXISTS files (project_id TEXT NOT NULL REFERENCES projects(i
   created_at TEXT NOT NULL, PRIMARY KEY (project_id, name, version));
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, created_at);
 CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner_id);
+CREATE TABLE IF NOT EXISTS backups (id TEXT PRIMARY KEY, at TEXT NOT NULL, by_user TEXT, path TEXT NOT NULL, size INTEGER, rows INTEGER, reason TEXT);
 `;
 export async function migrate(db) {
   for (const stmt of SCHEMA.split(';').map((s) => s.trim()).filter(Boolean)) await db.q(stmt);
 }
+export const SCHEMA_VERSION = 2;
+/** additive column changes; the hub backs the database up before calling this when the schema version rises */
+export async function migrateAdded(db) {
+  for (const [table, col] of ADDED) await db.q(`ALTER TABLE ${table} ADD COLUMN ${col}`).catch((e) => { if (!/duplicate|exists/i.test(e.message)) throw e; });
+  await db.q('INSERT INTO meta(k,v) VALUES($1,$2) ON CONFLICT (k) DO UPDATE SET v=excluded.v', ['schema_version', JSON.stringify(SCHEMA_VERSION)]);
+}
+// additive only, so an older release still runs on a newer database (rollback-safe)
+export const ADDED = [['users', 'google_sub TEXT']];

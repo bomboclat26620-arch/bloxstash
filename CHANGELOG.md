@@ -1,0 +1,19 @@
+# BloxStash changelog
+
+Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
+the newest tag and its section here. Release steps: docs/releasing.md.
+
+## v1.1.0 - 2026-12-09
+- Sign in with Google. The owner (OWNER_EMAIL, shown as OWNER_DISPLAY_NAME) signs in only with a Google-verified
+  email; the account made earlier with the setup code is linked to it, so projects are kept.
+- Friends join with Google through an invite (locked to the invited email) or keep email and password.
+- Owner Control (owner only, checked on the server): members, projects, finished videos, render jobs and storage
+  from the database; health of database, storage, render PC, Google sign-in and AI providers; audit log.
+- Database backups to private Supabase storage: "Back up now", and automatically before every database change.
+- Version check against GitHub release tags with release notes from this file.
+- Website restyled like the PC app (sidebar, Video Maker layout); Anthropic keys in Connect AI.
+
+## v1.0.0 - 2026-12-09
+- First online version on Vercel Hobby + Supabase Free with the PC as renderer: accounts and invites, private and
+  shared projects, AI story writing with the roblox-in-this-town and roblox-reels skill files, preview stills and
+  3D render on the PC, signed downloads.

@@ -14,9 +14,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { openDb, migrate } from './db.mjs';
+import { openDb, migrate, migrateAdded, SCHEMA_VERSION } from './db.mjs';
 import { makeAuth, atLeast } from './auth.mjs';
 import { makeStorage } from './storage.mjs';
+import { makeGoogle } from './google.mjs';
+import { makeOwner, currentVersion } from './owner.mjs';
 import { skillPack, brief } from '../local-worker/story-writer.js';
 import { chat, testProvider, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-providers.js';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
@@ -43,7 +45,9 @@ const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KE
 const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
-let db, auth, store;
+let db, auth, store, google, owner;
+// the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
+const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
 // Start-up runs on the first request and is retried on the next one if it failed (e.g. a wrong DATABASE_URL), so a
 // failure is answered with its cause instead of crashing the function. Secrets are removed from the message.
 const redact = (m) => { let t = String(m || ''); for (const k of ['DATABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'APP_ENCRYPTION_KEY', 'AGENT_TOKEN', 'OWNER_SETUP_CODE']) if (process.env[k]) t = t.split(process.env[k]).join(`<${k}>`); return t.replace(/postgres(ql)?:\/\/[^\s'"]+/gi, '<DATABASE_URL>').replace(/sb_secret_[\w-]+/g, '<secret>').slice(0, 400); };
@@ -71,9 +75,21 @@ async function boot() {
     db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 1 : 4 });
     await migrate(db);
   });
-  auth = makeAuth(db, { setupCode: SETUP_CODE });
+  // test-only Google endpoints (never on Vercel)
+  const testUrls = !VERCEL && process.env.BX_GOOGLE_TEST_BASE ? { auth: `${process.env.BX_GOOGLE_TEST_BASE}/auth`, token: `${process.env.BX_GOOGLE_TEST_BASE}/token` } : null;
+  google = makeGoogle({ origin: ORIGIN, secret: AGENT_TOKEN + ':google', testUrls });
+  auth = makeAuth(db, { setupCode: SETUP_CODE, ownerEmail: OWNER_EMAIL, ownerName: OWNER_NAME, googleOn: google.enabled });
   store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
   await store.init().catch((e) => console.error('storage init:', redact(e.message)));
+  owner = makeOwner({ db, auth, store, agentInfo });
+  // schema changes are additive (an older release still runs) and the data is backed up first
+  await stage('database', async () => {
+    const cur = Number(JSON.parse((await db.one("SELECT v FROM meta WHERE k='schema_version'"))?.v || '1'));
+    if (cur < SCHEMA_VERSION) {
+      if (Number((await db.one('SELECT COUNT(*) AS n FROM users')).n) > 0) await owner.backup(null, `before-schema-${SCHEMA_VERSION}`);
+      await migrateAdded(db);
+    }
+  });
   await stage('database', async () => { if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`); });
 }
 
@@ -93,7 +109,8 @@ async function body(req, limit = 3e5) {
   if (VERCEL && req.body !== undefined) { const v = req.body; const t = Buffer.isBuffer(v) ? v.toString('utf8') : typeof v === 'string' ? v : JSON.stringify(v ?? {}); if (t.length > limit) throw err(413, 'Too large.'); return t ? JSON.parse(t) : {}; }
   let n = 0; const c = []; for await (const x of req) { n += x.length; if (n > limit) throw err(413, 'Too large.'); c.push(x); } return c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; }
 const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
-const setCookie = (res, t, age = 30 * 86400) => res.setHeader('Set-Cookie', `bx_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${SECURE ? '; Secure' : ''}`);
+const cookieList = (res, c) => { const cur = res.getHeader ? res.getHeader('Set-Cookie') : null; res.setHeader('Set-Cookie', [...(Array.isArray(cur) ? cur : cur ? [cur] : []), c]); };
+const setCookie = (res, t, age = 30 * 86400) => cookieList(res, `bx_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${SECURE ? '; Secure' : ''}`);
 const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
 const csrfOk = (req) => ['GET', 'HEAD'].includes(req.method) || (req.headers['x-bloxstash'] === '1' && (!req.headers.origin || req.headers.origin === ORIGIN || (SERVERLESS && req.headers.origin === `https://${req.headers.host}`)));
 const hits = new Map();
@@ -196,7 +213,21 @@ async function authRoutes(req, res, url, u) {
   const p = url.pathname, m = req.method, ip = ipOf(req), ua = req.headers['user-agent'];
   const need = (role) => { if (!u) throw err(401, 'Sign in first.'); if (!atLeast(u.role, role)) throw err(403, 'Your role does not allow this.'); };
   let x;
-  if (p === '/auth/status') { const setupNeeded = !(await auth.hasOwner()); if (setupNeeded && VERCEL) console.log(`BloxStash owner setup code: ${SETUP_CODE}`); return send(res, 200, { setupNeeded, signedIn: !!u, setupHint: VERCEL ? 'vercel' : 'local' }); }
+  if (p === '/auth/status') {
+    const has = await auth.hasOwner(), ownerByGoogle = !!(OWNER_EMAIL && google.enabled);
+    const setupNeeded = !has && !ownerByGoogle;
+    if (setupNeeded && VERCEL) console.log(`BloxStash owner setup code: ${SETUP_CODE}`);
+    return send(res, 200, { setupNeeded, signedIn: !!u, setupHint: VERCEL ? 'vercel' : 'local', google: google.enabled, ownerByGoogle, ownerPending: !has && ownerByGoogle });
+  }
+  if (p === '/auth/google/start' && m === 'GET') {
+    try { const g = google.start({ invite: url.searchParams.get('invite') }); cookieList(res, `bx_g=${g.cookie}; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=600${SECURE ? '; Secure' : ''}`); res.writeHead(302, { Location: g.location, 'Cache-Control': 'no-store' }); return res.end(); }
+    catch (e) { res.writeHead(302, { Location: `/#/signin-error/${encodeURIComponent(e.message)}` }); return res.end(); }
+  }
+  if (p === '/auth/google/callback' && m === 'GET') {
+    cookieList(res, `bx_g=; HttpOnly; SameSite=Lax; Path=/auth/google; Max-Age=0${SECURE ? '; Secure' : ''}`);
+    try { const who = await google.callback(url, cookies(req).bx_g); setCookie(res, await auth.googleSignIn(who, ip, ua)); res.writeHead(302, { Location: '/#/videos', 'Cache-Control': 'no-store' }); return res.end(); }
+    catch (e) { if (!Number.isInteger(e.code)) console.error('google sign-in:', e); res.writeHead(302, { Location: `/#/signin-error/${encodeURIComponent(Number.isInteger(e.code) ? e.message : 'Google sign-in failed on the server.')}` }); return res.end(); }
+  }
   if (p === '/auth/setup' && m === 'POST') { const b = await body(req); await auth.setupOwner(b, ip); setCookie(res, await auth.login(b, ip, ua)); return send(res, 200, { ok: true }); }
   if (p === '/auth/login' && m === 'POST') { setCookie(res, await auth.login(await body(req), ip, ua)); return send(res, 200, { ok: true }); }
   if (p === '/auth/logout' && m === 'POST') { await auth.logout(cookies(req).bx_s); setCookie(res, '', 0); return send(res, 200, { ok: true }); }
@@ -212,11 +243,23 @@ async function authRoutes(req, res, url, u) {
   return send(res, 404, { error: 'no such action' });
 }
 
+// ---- Owner Control: only the verified owner (checked here on every request, never in the browser)
+async function ownerRoutes(req, res, p, m, u) {
+  if (!auth.isOwner(u)) { await auth.log(u.id, 'owner.denied', p); return send(res, 403, { error: 'Owner Control is only for the owner.' }); }
+  if (p === '/api/owner/overview' && m === 'GET') return send(res, 200, await owner.overview());
+  if (p === '/api/owner/backups' && m === 'GET') return send(res, 200, { backups: await owner.backups() });
+  if (p === '/api/owner/backups' && m === 'POST') return send(res, 200, await owner.backup(u, 'manual'));
+  if (p === '/api/owner/updates' && m === 'GET') return send(res, 200, await owner.checkUpdates());
+  if (p === '/api/owner/audit' && m === 'GET') return send(res, 200, { audit: await auth.auditLog() });
+  return send(res, 404, { error: 'no such owner action' });
+}
+
 async function apiRoutes(req, res, url, u) {
   const p = url.pathname, m = req.method;
   const editor = () => { if (!atLeast(u.role, 'editor')) throw err(403, 'Viewers cannot change anything.'); };
   let x;
-  if (p === '/api/me') return send(res, 200, { user: u, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
+  if (p.startsWith('/api/owner/')) return ownerRoutes(req, res, p, m, u);
+  if (p === '/api/me') return send(res, 200, { user: u, isOwner: auth.isOwner(u), version: currentVersion().version, agent: await agentInfo(), duration: DURATION, maxActive: MAX_ACTIVE, storage: store.kind });
   if (p === '/api/library') { const l = await libSnapshot(); return send(res, 200, { characters: l.characters.map((c) => ({ id: c.id, name: c.name, role: c.role, personality: c.personality, shirt: c.look?.shirt })), worlds: l.worlds.map((w) => ({ id: w.id, name: w.name, locations: w.locations })) }); }
   if (p === '/api/projects' && m === 'GET') { const rows = await db.q("SELECT * FROM projects WHERE owner_id=$1 OR visibility='shared' ORDER BY updated_at DESC LIMIT 200", [u.id]); return send(res, 200, await Promise.all(rows.map((r) => view(u, { ...r, data: JSON.parse(r.data) })))); }
   if (p === '/api/projects' && m === 'POST') {
@@ -359,7 +402,7 @@ export async function handler(req, res) {
   if (MISSING.length) return send(res, 503, { ok: false, error: `Server settings missing in Vercel > Settings > Environment Variables: ${MISSING.join(', ')}. Add them, then Redeploy.` });
   if (!(await ready())) return send(res, 503, { ok: false, error: `Server start-up failed at: ${bootFailure?.step}. ${bootFailure?.hint}`, cause: bootFailure?.cause });
   try {
-    if (url.pathname === '/healthz') return send(res, 200, { ok: true, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true, version: currentVersion().version, commit: currentVersion().commit, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
     if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
     const isApi = url.pathname.startsWith('/api/'), isAuth = url.pathname.startsWith('/auth/');

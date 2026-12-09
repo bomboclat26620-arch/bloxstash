@@ -12,7 +12,8 @@ const rid = () => crypto.randomBytes(32).toString('base64url');
 const now = () => new Date().toISOString();
 const err = (code, message) => Object.assign(new Error(message), { code });
 
-export function makeAuth(db, { setupCode }) {
+export function makeAuth(db, { setupCode, ownerEmail = '', ownerName = '', googleOn = false }) {
+  ownerEmail = String(ownerEmail || '').trim().toLowerCase();
   const log = (user, action, detail = '', ip = '') => db.q('INSERT INTO audit(id,at,user_id,action,detail,ip) VALUES($1,$2,$3,$4,$5,$6)', [crypto.randomUUID(), now(), user || null, action, String(detail).slice(0, 300), ip || '']);
   const hashPw = (pw, salt) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) => (e ? rej(e) : res(k.toString('hex')))));
   const checkPw = (pw) => { if (typeof pw !== 'string' || pw.length < 10) throw err(400, 'Use a password of at least 10 characters.'); if (pw.length > 200) throw err(400, 'Password too long.'); };
@@ -35,6 +36,7 @@ export function makeAuth(db, { setupCode }) {
   async function login({ email, password }, ip, ua) {
     const e = String(email || '').trim().toLowerCase();
     if (limited(`ip:${ip}`) || limited(`em:${e}`)) throw err(429, 'Too many attempts. Wait 15 minutes.');
+    if (googleOn && ownerEmail && e === ownerEmail) throw err(403, 'The owner signs in with Google (Continue with Google).');
     const u = await db.one('SELECT * FROM users WHERE email=$1', [e]);
     const h = u ? await hashPw(String(password || ''), u.salt) : await hashPw('x', 'timing-equaliser');
     if (!u || Number(u.disabled) || !crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(u.hash, 'hex'))) { fail(`ip:${ip}`); fail(`em:${e}`); await log(u?.id, 'login.failed', e, ip); throw err(401, u && Number(u.disabled) ? 'This account has been disabled by the owner.' : 'Wrong email or password.'); }
@@ -120,6 +122,45 @@ export function makeAuth(db, { setupCode }) {
     if (disabled) await db.q('DELETE FROM sessions WHERE user_id=$1', [userId]);
     await log(by.id, disabled ? 'member.revoke' : 'member.restore', u.email);
   }
+  // ---- Sign in with Google (email already verified by Google)
+  // The configured OWNER_EMAIL becomes the one owner: an existing account with that email is promoted; otherwise the
+  // owner created with the setup code is linked to it (same projects); otherwise a new owner account is created.
+  // Everyone else needs an existing account with that email, or an invite.
+  async function googleSignIn({ email, sub, name, invite }, ip, ua) {
+    const e = cleanEmail(email);
+    let u = await db.one('SELECT * FROM users WHERE google_sub=$1', [sub]) || await db.one('SELECT * FROM users WHERE email=$1', [e]);
+    if (ownerEmail && e === ownerEmail) {
+      if (!u) {
+        const o = await db.one("SELECT * FROM users WHERE role='owner' ORDER BY created_at LIMIT 1");
+        if (o) { await db.q('UPDATE users SET email=$1, google_sub=$2 WHERE id=$3', [e, sub, o.id]); await log(o.id, 'owner.google-linked', `${o.email} -> ${e}`, ip); u = { ...o, email: e }; }
+        else {
+          const id = crypto.randomUUID(), salt = rid();
+          await db.q('INSERT INTO users(id,email,name,salt,hash,role,created_at,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [id, e, (ownerName || name || 'Owner').slice(0, 60), salt, sha(rid()), 'owner', now(), sub]);
+          await log(id, 'owner.created-google', e, ip); u = await db.one('SELECT * FROM users WHERE id=$1', [id]);
+        }
+      }
+      if (u.role !== 'owner') {
+        await db.q("UPDATE users SET role='admin' WHERE role='owner' AND id<>$1", [u.id]);
+        await db.q("UPDATE users SET role='owner', disabled=0 WHERE id=$1", [u.id]); await log(u.id, 'owner.promoted', e, ip);
+      }
+      if (ownerName && u.name !== ownerName) await db.q('UPDATE users SET name=$1 WHERE id=$2', [ownerName.slice(0, 60), u.id]);
+    } else if (!u) {
+      if (!invite) { await log(null, 'google.no-account', e, ip); throw err(403, `There is no BloxStash account for ${e}. Ask the owner for an invite link, then use Join with Google on it.`); }
+      const info = await inviteInfo(invite);
+      if (info.email && info.email !== e) throw err(403, `This invite is for ${info.email}. Sign in to Google with that address.`);
+      const id = crypto.randomUUID(), salt = rid();
+      const used = await db.q('UPDATE invites SET used_at=$1, used_by=$2 WHERE token_hash=$3 AND used_at IS NULL AND revoked_at IS NULL RETURNING token_hash', [now(), id, sha(invite)]);
+      if (!used.length) throw err(410, 'This invite was just used.');
+      await db.q('INSERT INTO users(id,email,name,salt,hash,role,created_at,google_sub) VALUES($1,$2,$3,$4,$5,$6,$7,$8)', [id, e, (name || e.split('@')[0]).slice(0, 60), salt, sha(rid()), info.role, now(), sub]);
+      await log(id, 'invite.accept-google', `${e} as ${info.role}`, ip); u = await db.one('SELECT * FROM users WHERE id=$1', [id]);
+    }
+    if (Number(u.disabled)) throw err(403, 'This account has been disabled by the owner.');
+    if (!u.google_sub) await db.q('UPDATE users SET google_sub=$1 WHERE id=$2', [sub, u.id]);
+    else if (u.google_sub !== sub) throw err(403, 'This account is linked to a different Google account.');
+    return newSession(u.id, ip, ua);
+  }
+  /** the real owner: role owner and, when OWNER_EMAIL is set, exactly that verified email (checked on every request) */
+  const isOwner = (u) => !!u && u.role === 'owner' && (!ownerEmail || u.email === ownerEmail);
   const auditLog = () => db.q('SELECT a.at, a.action, a.detail, a.ip, u.email FROM audit a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.at DESC LIMIT 200');
-  return { hasOwner, setupOwner, login, logout, userFromToken, createInvite, listInvites, revokeInvite, inviteInfo, acceptInvite, createReset, useReset, members, setRole, setDisabled, auditLog, log };
+  return { googleSignIn, isOwner, ownerEmail, googleOn, hasOwner, setupOwner, login, logout, userFromToken, createInvite, listInvites, revokeInvite, inviteInfo, acceptInvite, createReset, useReset, members, setRole, setDisabled, auditLog, log };
 }

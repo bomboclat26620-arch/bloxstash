@@ -18,7 +18,7 @@ We do not use Render (it now asks for a card even on Free). Vercel Hobby and Sup
 - **Cost:** $0. Never add a card to Vercel or Supabase. Vercel Hobby is for personal, non-commercial use.
 - Your full Video Maker stays on your PC at http://127.0.0.1:5177 as before.
 
-## Settings (only 3)
+## Settings
 Vercel > your project > **Settings > Environment Variables**, environment **Production** (and Preview if you use it):
 
 | Name | Where it comes from (Supabase) |
@@ -31,6 +31,18 @@ The other three secrets (encryption key for saved AI keys, PC renderer token, ow
 `SUPABASE_SERVICE_ROLE_KEY` on the server, so there is nothing else to set. If you ever rotate that Supabase key,
 they change too: re-enter your AI keys and update `AGENT_TOKEN` on your PC. (Optional overrides with the same
 names: `APP_ENCRYPTION_KEY`, `AGENT_TOKEN`, `OWNER_SETUP_CODE`.)
+
+### Sign in with Google and the owner (v1.1.0)
+| Name | Value |
+|---|---|
+| `OWNER_EMAIL` | the owner's Google email (only this verified email gets Owner Control) |
+| `OWNER_DISPLAY_NAME` | the owner's display name, e.g. `Ducky` |
+| `GOOGLE_CLIENT_ID` | Google Cloud > APIs & Services > Credentials > your OAuth client (Web application) |
+| `GOOGLE_CLIENT_SECRET` | same OAuth client (server only) |
+
+In the OAuth client, set **Authorized JavaScript origins** to `https://<your-address>` and **Authorized redirect URIs**
+to `https://<your-address>/auth/google/callback`. With both Google values and `OWNER_EMAIL` set, the owner must use
+Google (the password sign-in is refused for that email); remove `OWNER_EMAIL` to fall back to the password.
 
 ## Step 1 - Supabase
 1. supabase.com > **Start your project** > sign in with GitHub. **Free** plan; no card.

@@ -160,3 +160,18 @@ td select { padding: 6px 8px; width: auto; }
   .vm-body { grid-template-columns: 1fr; } .vm-left { position: static; max-height: 260px; }
   .form-row { grid-template-columns: 1fr; }
 }
+
+/* ------------------------------------------------------------------ Google button, Owner Control */
+.gbtn { width: 100%; background: #fff; color: #1f1f1f; margin: 6px 0 2px; }
+.gbtn:hover { background: #ececf3; }
+.gbtn b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: conic-gradient(#ea4335 0 25%, #fbbc05 0 50%, #34a853 0 75%, #4285f4 0); color: #fff; font-size: 12px; }
+.or { text-align: center; color: var(--muted); font-size: 11.5px; margin: 10px 0 2px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.stat { display: grid; gap: 2px; padding: 16px; }
+.stat b { font-size: 26px; letter-spacing: -0.02em; }
+.stat span { font-size: 12.5px; color: #cfcfda; font-weight: 600; }
+.stat small { color: var(--muted); font-size: 11px; }
+.owner-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
+.owner-grid table td:last-child { text-align: right; }
+.backup { padding: 8px 0; border-top: 1px solid var(--line); }
+@media (max-width: 1000px) { .owner-grid { grid-template-columns: 1fr; } }

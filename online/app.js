@@ -25,22 +25,25 @@ const initials = (n) => String(n || '?').trim().split(/\s+/).map((w) => w[0]).jo
 const thumbOf = (p) => (p.files['thumbnail.png'] || p.files['sheet.jpg'])?.url;
 
 // ------------------------------------------------------------------ auth screens
-function authScreen(title, fields, button, sub, onSubmit) {
+const GBTN = (href, label) => `<a class="btn gbtn" href="${href}"><b>G</b>${esc(label)}</a>`;
+function authScreen(title, fields, button, sub, onSubmit, top = '') {
   app.innerHTML = `<div class="center"><div class="card auth">${BRAND}
-    <h2>${esc(title)}</h2>${sub ? `<p class="fine">${sub}</p>` : ''}
+    <h2>${esc(title)}</h2>${sub ? `<p class="fine">${sub}</p>` : ''}${top}
     <form id="f">${fields.map(([n, l, t = 'text', ex = '']) => `<label><span>${esc(l)}</span><input name="${n}" type="${t}" ${ex} required></label>`).join('')}<button type="submit">${esc(button)}</button><p class="err" id="e"></p></form></div></div>`;
   $('#f').addEventListener('submit', async (e) => { e.preventDefault(); const b = $('#f button'); b.disabled = true; try { await onSubmit(Object.fromEntries(new FormData(e.target))); } catch (er) { $('#e').textContent = er.message; b.disabled = false; } });
 }
 async function start() {
+  const se = location.hash.match(/^#\/signin-error\/(.+)$/);
+  if (se) { app.innerHTML = `<div class="center"><div class="card auth">${BRAND}<h2>Sign-in did not work</h2><p class="callout bad">${esc(decodeURIComponent(se[1]))}</p><a class="btn" href="/">Back to sign in</a></div></div>`; history.replaceState(null, '', '/'); return; }
+  const st = await api('/auth/status').catch(() => ({}));
   const inv = location.hash.match(/^#\/invite\/([\w-]{20,80})/), rst = location.hash.match(/^#\/reset\/([\w-]{20,80})/);
   if (inv) {
     let info; try { info = await api(`/auth/invite/${inv[1]}`); } catch (e) { app.innerHTML = `<div class="center"><div class="card auth"><h2>Invite</h2><p>${esc(e.message)}</p><a class="btn" href="/">Sign in</a></div></div>`; return; }
-    return authScreen('Join BloxStash', [...(info.email ? [] : [['email', 'Email', 'email']]), ['name', 'Your name'], ['password', 'Choose a password (10+ characters)', 'password', 'minlength="10" autocomplete="new-password"']], 'Create my account', `Invited as <b>${esc(info.role)}</b>${info.email ? ` for ${esc(info.email)}` : ''}. The link works once.`, async (d) => { await api(`/auth/invite/${inv[1]}`, 'POST', { ...d, email: info.email || d.email }); location.hash = ''; boot(); });
+    return authScreen('Join BloxStash', [...(info.email ? [] : [['email', 'Email', 'email']]), ['name', 'Your name'], ['password', 'Choose a password (10+ characters)', 'password', 'minlength="10" autocomplete="new-password"']], 'Create my account', `Invited as <b>${esc(info.role)}</b>${info.email ? ` for ${esc(info.email)}` : ''}. The link works once.`, async (d) => { await api(`/auth/invite/${inv[1]}`, 'POST', { ...d, email: info.email || d.email }); location.hash = ''; boot(); }, st.google ? `${GBTN(`/auth/google/start?invite=${inv[1]}`, 'Join with Google')}<p class="or">or create a password</p>` : '');
   }
   if (rst) return authScreen('New password', [['password', 'New password (10+ characters)', 'password', 'minlength="10" autocomplete="new-password"']], 'Save', 'This link was made by the owner and works once.', async (d) => { await api(`/auth/reset/${rst[1]}`, 'POST', d); location.hash = ''; toast('Password saved: sign in'); boot(); });
-  const st = await api('/auth/status');
   if (st.setupNeeded) return authScreen('Set up the owner account', [['code', st.setupHint === 'vercel' ? 'Setup code (Vercel > your project > Logs: the line "BloxStash owner setup code")' : 'Setup code (shown in the hub window on this PC)'], ['name', 'Your name'], ['email', 'Email', 'email'], ['password', 'Password (10+ characters)', 'password', 'minlength="10" autocomplete="new-password"']], 'Create owner account', 'This runs once. After it, people join only with your invite links.', async (d) => { await api('/auth/setup', 'POST', d); boot(); });
-  return authScreen('Sign in', [['email', 'Email', 'email', 'autocomplete="username"'], ['password', 'Password', 'password', 'autocomplete="current-password"']], 'Sign in', 'Members only. Ask the owner for an invite link.', async (d) => { await api('/auth/login', 'POST', d); boot(); });
+  return authScreen('Sign in', [['email', 'Email', 'email', 'autocomplete="username"'], ['password', 'Password', 'password', 'autocomplete="current-password"']], 'Sign in', 'Members only. Ask the owner for an invite link.', async (d) => { await api('/auth/login', 'POST', d); boot(); }, st.google ? `${GBTN('/auth/google/start', 'Continue with Google')}${st.ownerPending ? '<p class="callout">Owner: continue with Google using your owner email to finish setting up.</p>' : ''}<p class="or">or sign in with email</p>` : '');
 }
 async function boot() {
   try { ME = await api('/api/me'); LIB = await api('/api/library'); } catch { return start(); }
@@ -50,11 +53,11 @@ async function boot() {
 window.addEventListener('hashchange', () => { if (ME) route(); });
 
 // ------------------------------------------------------------------ shell
-const TITLES = { videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'] };
+const TITLES = { videos: ['My Videos', 'Your stories and the ones shared with everyone here.'], maker: ['Video Maker', 'Roblox-style 3D story reels: three.js in Remotion, Kokoro voice, word-synced captions, QA (Roblox Reels skill).'], new: ['New Video', '50-60 seconds · 1080 x 1920 · rendered in 3D on the BloxStash engine.'], ai: ['Connect AI', 'Your own key writes your stories.'], members: ['Members', 'Invite friends, roles, access and the render PC.'], owner: ['Owner Control', 'Only you. Real numbers from the database, health, backups and versions.'] };
 function shell(tab, inner, title) {
   onClick = null; onChange = null;
   const a = ME.agent, [t, sub] = title || TITLES[tab] || TITLES.videos;
-  const nav = [['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : [])];
+  const nav = [['videos', '▶', 'My Videos'], ['maker', '▤', 'Video Maker'], ['ai', '⌁', 'Connect AI'], ...(['owner', 'admin'].includes(ME.user.role) ? [['members', '◎', 'Members']] : []), ...(ME.isOwner ? [['owner', '⛨', 'Owner Control']] : [])];
   const pc = `<span class="pc-pill ${a.online ? 'on' : 'off'}" title="Videos render on the owner's PC"><i></i>${a.online ? 'Render PC online' : 'Render PC offline'}</span>`;
   app.innerHTML = `<div class="shell"><aside id="sidebar">${BRAND}
     ${ME.user.role === 'viewer' ? '' : '<a class="btn new-video" href="#/new">+ New Video</a>'}
@@ -75,6 +78,7 @@ async function route() {
   if (tab === 'new') return newPage();
   if (tab === 'ai') return aiPage();
   if (tab === 'members') return membersPage();
+  if (tab === 'owner') return ownerPage();
   return videosPage();
 }
 
@@ -249,6 +253,51 @@ AGENT_TOKEN=${esc(r.agentToken)}</textarea>`; return; }
     membersPage();
   } catch (er) { toast(er.message); } };
   onChange = async (e) => { const s = e.target.closest('[data-role]'); if (!s) return; try { await api(`/auth/members/${s.dataset.role}`, 'PATCH', { role: s.value }); toast('Role changed'); } catch (er) { toast(er.message); } };
+}
+
+// ------------------------------------------------------------------ Owner Control (the server checks the owner on every call)
+const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1e3)} KB`);
+async function ownerPage() {
+  if (!ME.isOwner) return shell('owner', '<div class="card"><h3>Owner only</h3><p class="fine">This page is only for the owner.</p></div>');
+  let o, b, a;
+  try { [o, b, a] = await Promise.all([api('/api/owner/overview'), api('/api/owner/backups'), api('/api/owner/audit')]); }
+  catch (e) { return shell('owner', `<p class="callout bad">${esc(e.message)}</p>`); }
+  const h = o.health, ok = (v) => `<span class="badge ${v ? 'ok' : 'bad'}">${v ? 'OK' : 'Problem'}</span>`;
+  const tile = (n, l, sub = '') => `<div class="card stat"><b>${esc(n)}</b><span>${esc(l)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+  const prov = Object.entries(o.providers);
+  shell('owner', `<div class="stats">${tile(o.users.total, 'Members', `${o.users.active7d} active in 7 days · ${o.users.disabled} revoked`)}${tile(o.projects.total, 'Projects', `${o.projects.shared} shared`)}${tile(o.videos, 'Finished videos')}${tile(o.jobs.total, 'Render jobs', `${o.jobs.running || 0} running · ${o.jobs.queued || 0} queued · ${o.jobs.failed || 0} failed`)}${tile(bytes(o.storageBytes), 'Video storage used', 'Supabase Free: 1 GB')}</div>
+  <div class="owner-grid">
+    <div class="card"><span class="eyebrow">System status</span><table>
+      <tr><td>Database</td><td>${esc(h.database.kind)} · ${esc(h.database.ms)} ms</td><td>${ok(h.database.ok)}</td></tr>
+      <tr><td>File storage</td><td>${esc(h.storage.kind)}${h.storage.ms != null ? ` · ${esc(h.storage.ms)} ms` : ''}${h.storage.error ? ` · ${esc(h.storage.error)}` : ''}</td><td>${ok(h.storage.ok)}</td></tr>
+      <tr><td>Render PC</td><td>${h.worker.online ? `${esc(h.worker.pcName || 'online')}` : `offline${h.worker.lastSeen ? `, last seen ${esc(new Date(h.worker.lastSeen).toLocaleString())}` : ', never connected'}`}</td><td>${ok(h.worker.online)}</td></tr>
+      <tr><td>Google sign-in</td><td>${h.auth.google ? 'set up' : 'not set up (GOOGLE_CLIENT_ID / SECRET)'} · owner email ${h.auth.ownerEmailSet ? 'set' : 'not set'}</td><td>${ok(h.auth.google && h.auth.ownerEmailSet)}</td></tr>
+      ${prov.map(([k, v]) => `<tr><td>AI: ${esc(k)}</td><td>${v.keys} key(s) · ${v.connected} connected · ${v.failed} failed · ${v.untested} untested${v.shared ? ' · shared' : ''}</td><td>${ok(v.connected > 0)}</td></tr>`).join('') || '<tr><td>AI providers</td><td>no keys saved yet</td><td><span class="badge">—</span></td></tr>'}
+    </table></div>
+    <div class="card"><span class="eyebrow">Version</span><dl class="props"><dt>Current</dt><dd><b>${esc(o.version.version)}</b></dd><dt>Commit</dt><dd>${esc((o.version.commit || 'local').slice(0, 7))}</dd><dt>Where</dt><dd>${esc(o.version.environment)}</dd></dl>
+      <div class="row" style="margin-top:12px"><button class="small" data-a="updates">Check for updates</button></div><div id="upd"></div>
+      <p class="fine" style="margin-top:8px">Updating and rolling back from here arrive in phase 4 (Vercel + GitHub releases).</p></div>
+  </div>
+  <div class="owner-grid">
+    <div class="card"><span class="eyebrow">Database backups</span><p class="fine">A full copy of accounts, projects, keys (still encrypted), jobs and history, saved privately in your Supabase storage. One is made automatically before every database change.</p>
+      <div class="row" style="margin:10px 0"><button class="small" data-a="backup">Back up now</button></div>
+      ${b.backups.map((x) => `<div class="row backup"><span>${esc(new Date(x.at).toLocaleString())}</span><span class="fine">${esc(x.reason)} · ${esc(x.rows)} rows · ${bytes(x.size)}${x.by_name ? ` · ${esc(x.by_name)}` : ''}</span><span class="spacer"></span><a class="btn ghost small" href="${esc(x.download)}">⬇ Download</a></div>`).join('') || '<p class="fine">No backups yet.</p>'}</div>
+    <div class="card"><span class="eyebrow">Members</span><p class="fine">${Object.entries(o.users.byRole).map(([r, n]) => `${n} ${esc(r)}`).join(' · ')}</p><div class="row" style="margin-top:10px"><a class="btn small" href="#/members">Manage members and invites</a></div>
+      ${o.failedJobs.length ? `<span class="eyebrow" style="margin-top:16px">Recent failed renders</span>${o.failedJobs.map((j) => `<p class="fine"><b>${esc(j.title)}</b> (${esc(j.kind)}) · ${esc(new Date(j.at).toLocaleString())}<br>${esc(j.error || '')}</p>`).join('')}` : ''}</div>
+  </div>
+  <div class="card"><span class="eyebrow">Audit log</span><table><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr>${a.audit.slice(0, 40).map((x) => `<tr><td>${esc(new Date(x.at).toLocaleString())}</td><td>${esc(x.email || '—')}</td><td>${esc(x.action)}</td><td class="fine">${esc(x.detail || '')}</td></tr>`).join('')}</table></div>`);
+  onClick = async (e) => {
+    const btn = e.target.closest('[data-a]'); if (!btn) return;
+    try {
+      if (btn.dataset.a === 'backup') { btn.textContent = 'Backing up…'; btn.disabled = true; const r = await api('/api/owner/backups', 'POST'); toast(`Backup saved: ${r.rows} rows`); return ownerPage(); }
+      if (btn.dataset.a === 'updates') {
+        btn.textContent = 'Checking…'; const u = await api('/api/owner/updates'); btn.textContent = 'Check for updates';
+        $('#upd').innerHTML = `<div class="callout ${u.updateAvailable ? 'ok' : ''}">${u.latest ? `Latest on GitHub: <b>${esc(u.latest.version)}</b>${u.latest.date ? ` (${esc(u.latest.date)})` : ''} · ${u.updateAvailable ? 'an update is available' : 'you are up to date'}` : 'No releases tagged on GitHub yet.'}
+          ${u.latest?.notes ? `<pre class="v">${esc(u.latest.notes)}</pre>` : ''}</div>
+          ${u.versions.length ? `<table><tr><th>Version</th><th>Commit</th><th></th></tr>${u.versions.map((v) => `<tr><td>${esc(v.version)}</td><td>${esc(v.commit.slice(0, 7))}</td><td>${v.current ? '<span class="badge ok">current</span>' : ''}</td></tr>`).join('')}</table>` : ''}<p class="fine">Checked ${esc(new Date(u.checkedAt).toLocaleString())} · ${esc(u.repo)}</p>`;
+      }
+    } catch (er) { toast(er.message); btn.disabled = false; btn.textContent = btn.dataset.a === 'backup' ? 'Back up now' : 'Check for updates'; }
+  };
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
