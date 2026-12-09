@@ -1,5 +1,5 @@
-> **Update (2026-12-08):** Oracle was dropped as too complicated. The current $0 setup is Render Free + Supabase Free +
-> your PC as the renderer: see `docs/render-setup.md`. The comparison below is still accurate.
+> **Update (2026-12-09):** Oracle was dropped as too complicated, and Render now asks for a card even on Free. The
+> current $0 setup is Vercel Hobby + Supabase Free + your PC as the renderer: see `docs/vercel-setup.md`.
 
 # BloxStash online at $0/month: what is really possible (checked 2026-12-08)
 

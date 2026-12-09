@@ -11,7 +11,7 @@ export const ENGINE = path.join(ROOT, 'video-engine');
 export const PROJECTS = path.join(ENGINE, 'projects');
 export const TEMPLATE = path.join(ENGINE, 'templates', 'bloxstash-town');
 const LIB_FILE = path.join(ENGINE, 'library.json');
-fs.mkdirSync(PROJECTS, { recursive: true });
+try { fs.mkdirSync(PROJECTS, { recursive: true }); } catch { /* read-only disk (the online hub on Vercel never uses local projects) */ }
 
 export const now = () => new Date().toISOString();
 export const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };

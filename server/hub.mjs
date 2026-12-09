@@ -1,11 +1,15 @@
-// BloxStash online hub (Render Free web service; also runs on this PC for testing).
+// BloxStash online hub. Runs as a Vercel serverless function (api/hub.mjs -> handler below; Vercel Hobby, free, no
+// card) and as a plain Node server on this PC for testing (node server/hub.mjs).
 // Light work only: accounts and members, per-person encrypted AI keys, projects with story versions, AI story writing
 // (same prompt and skill files as the PC: roblox-in-this-town + roblox-reels), the render queue, and signed storage
 // links. The 3D rendering (roblox-reels: Remotion + three.js + FFmpeg + Kokoro + Whisper, captions skill, QA) runs on
 // the owner's PC: its render agent (local-worker/agent.js) polls /agent/* with AGENT_TOKEN, renders, uploads.
-// Start: node server/hub.mjs    Env: see render.yaml (DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
-// APP_ENCRYPTION_KEY, AGENT_TOKEN, OWNER_SETUP_CODE). Without them it uses local test values in video-engine/hub/.
+// Env (Vercel > Project > Settings > Environment Variables; see docs/vercel-setup.md): DATABASE_URL, SUPABASE_URL,
+// SUPABASE_SERVICE_ROLE_KEY. The other three secrets are derived from the Supabase secret key with HMAC (never stored,
+// never sent to the browser except the agent token, to the owner only); APP_ENCRYPTION_KEY, AGENT_TOKEN and
+// OWNER_SETUP_CODE env vars still override them. On this PC without env it uses local test values in video-engine/hub/.
 import http from 'node:http';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -18,25 +22,38 @@ import { chat, testProvider, TEXT_PROVIDERS, causeOf } from '../local-worker/ai-
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const VERCEL = !!process.env.VERCEL;
+// serverless = each request runs and then the function is frozen: work is finished inside the request (no background
+// runs, no in-memory state between requests). BX_SERVERLESS=1 tests that mode on this PC.
+const SERVERLESS = VERCEL || process.env.BX_SERVERLESS === '1';
 const PORT = Number(process.env.PORT || 8095);
-const HOST = process.env.RENDER ? '0.0.0.0' : (process.env.HOST || '127.0.0.1');
-const ORIGIN = (process.env.PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || `http://127.0.0.1:${PORT}`).replace(/\/$/, '');
-const SECURE = ORIGIN.startsWith('https://');
-const LOCAL = path.join(ROOT, 'video-engine', 'hub');
+const HOST = process.env.HOST || '127.0.0.1';
+const ORIGIN = (process.env.PUBLIC_ORIGIN || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '') || `http://127.0.0.1:${PORT}`).replace(/\/$/, '');
+const SECURE = VERCEL || ORIGIN.startsWith('https://');
+const LOCAL = VERCEL ? path.join(os.tmpdir(), 'bloxstash-hub') : path.join(ROOT, 'video-engine', 'hub');
 const UI = path.join(ROOT, 'online');
 fs.mkdirSync(LOCAL, { recursive: true });
-// local test secrets (on Render these come from the dashboard / generateValue and are never written to disk)
-const localSecret = (name) => { const f = path.join(LOCAL, `.${name}`); if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 }); return fs.readFileSync(f, 'utf8').trim(); };
+const NEEDED = ['DATABASE_URL', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
+export const MISSING = VERCEL ? NEEDED.filter((k) => !process.env[k]) : [];
+// local test secrets in video-engine/hub/; online they are derived from the Supabase secret key (same value on every
+// serverless instance, nothing to copy around). Changing that key changes them: saved AI keys must then be re-entered.
+const derived = (name) => crypto.createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY).update(`bloxstash:${name}`).digest('base64url').slice(0, name === 'owner-setup-code' ? 16 : 40);
+const localSecret = (name) => { if (process.env.SUPABASE_SERVICE_ROLE_KEY) return derived(name); const f = path.join(LOCAL, `.${name}`); if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 }); return fs.readFileSync(f, 'utf8').trim(); };
 const ENC_KEY = crypto.createHash('sha256').update(process.env.APP_ENCRYPTION_KEY || localSecret('encryption-key')).digest();
 const AGENT_TOKEN = process.env.AGENT_TOKEN || localSecret('agent-token');
 const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code');
 
-const db = await openDb({ file: path.join(LOCAL, 'hub.db') });
-await migrate(db);
-const auth = makeAuth(db, { setupCode: SETUP_CODE });
-const store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
-await store.init().catch((e) => console.error('storage init:', e.message));
-if (!(await auth.hasOwner())) console.log(process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE from your Render dashboard.' : `No owner yet. Local test setup code: ${SETUP_CODE}`);
+let db, auth, store;
+// on Vercel nothing runs until every setting exists (a missing one is reported by /healthz and every API call)
+export const ready = MISSING.length ? Promise.resolve(false) : (async () => {
+  db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 1 : 4 });
+  await migrate(db);
+  auth = makeAuth(db, { setupCode: SETUP_CODE });
+  store = makeStorage({ localDir: path.join(LOCAL, 'storage'), publicOrigin: ORIGIN, secret: AGENT_TOKEN });
+  await store.init().catch((e) => console.error('storage init:', e.message));
+  if (!(await auth.hasOwner())) console.log(VERCEL ? `BloxStash owner setup code: ${SETUP_CODE}` : process.env.OWNER_SETUP_CODE ? 'No owner yet: open the site and use OWNER_SETUP_CODE.' : `No owner yet. Local test setup code: ${SETUP_CODE}`);
+  return true;
+})();
 
 const now = () => new Date().toISOString();
 const err = (code, message) => Object.assign(new Error(message), { code });
@@ -50,11 +67,13 @@ const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-orig
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   ...(SECURE ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}) };
 const send = (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SEC }); res.end(JSON.stringify(v)); };
-async function body(req, limit = 3e5) { let n = 0; const c = []; for await (const x of req) { n += x.length; if (n > limit) throw err(413, 'Too large.'); c.push(x); } return c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; }
+async function body(req, limit = 3e5) {
+  if (VERCEL && req.body !== undefined) { const v = req.body; const t = Buffer.isBuffer(v) ? v.toString('utf8') : typeof v === 'string' ? v : JSON.stringify(v ?? {}); if (t.length > limit) throw err(413, 'Too large.'); return t ? JSON.parse(t) : {}; }
+  let n = 0; const c = []; for await (const x of req) { n += x.length; if (n > limit) throw err(413, 'Too large.'); c.push(x); } return c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; }
 const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const setCookie = (res, t, age = 30 * 86400) => res.setHeader('Set-Cookie', `bx_s=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${SECURE ? '; Secure' : ''}`);
 const ipOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-const csrfOk = (req) => ['GET', 'HEAD'].includes(req.method) || (req.headers['x-bloxstash'] === '1' && (!req.headers.origin || req.headers.origin === ORIGIN));
+const csrfOk = (req) => ['GET', 'HEAD'].includes(req.method) || (req.headers['x-bloxstash'] === '1' && (!req.headers.origin || req.headers.origin === ORIGIN || (SERVERLESS && req.headers.origin === `https://${req.headers.host}`)));
 const hits = new Map();
 const rateOk = (req, max = 300) => { const k = ipOf(req), t = Math.floor(Date.now() / 60000), h = hits.get(k); if (!h || h.t !== t) { hits.set(k, { t, n: 1 }); return true; } return ++h.n <= max; };
 
@@ -74,6 +93,7 @@ async function view(u, p) {
   const job = await db.one('SELECT id, kind, state, progress, error, updated_at FROM jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1', [p.id]);
   const links = {};
   for (const f of files) { const key = `${f.name}@${f.version}`; if (!links[f.name]) links[f.name] = { ...f, key, url: await store.downloadUrl(f.path, null, 3600), download: await store.downloadUrl(f.path, `${(p.data.title || 'video').replace(/[^\w\- ]/g, '').trim() || 'video'}-${f.name}`, 3600) }; }
+  if (p.data.writer?.state === 'running' && Date.now() - Date.parse(p.data.writer.startedAt || 0) > 3 * 60000) p.data.writer = { ...p.data.writer, state: 'interrupted' };
   return { id: p.id, ownerId: p.owner_id, mine: p.owner_id === u.id, visibility: p.visibility, status: p.status, rev: p.rev, createdAt: p.created_at, updatedAt: p.updated_at, ...p.data, files: links, job: job ? { ...job, progress: job.progress ? JSON.parse(job.progress) : null } : null, canWrite: canWrite(u, p) };
 }
 const STR = (v, n) => String(v ?? '').slice(0, n);
@@ -114,7 +134,7 @@ async function startWriter(u, p, action, via) {
   const lib = await libSnapshot();
   const pack = skillPack();
   const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
-  (async () => {
+  const work = (async () => {
     let result;
     try {
       const text = await chat(pick.id, { system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), key: pick.key, model: pick.model || undefined, signal: ac.signal });
@@ -123,10 +143,10 @@ async function startWriter(u, p, action, via) {
       if (script.split('\n').length < 8 || script.split(/\s+/).length < 120) throw Object.assign(new Error('The answer was not a usable script.'), { kind: 'invalid_response' });
       result = { ok: true, script, json };
     } catch (e) { result = { ok: false, kind: e.kind || 'invalid_response', message: e.message }; }
-    if (runs.get(p.id)?.runId !== runId) return; // cancelled or superseded: never write
+    if (!SERVERLESS && runs.get(p.id)?.runId !== runId) return; // cancelled or superseded: never write
     runs.delete(p.id);
     const fresh = await loadP(p.id);
-    if (fresh.data.writer?.runId !== runId) return;
+    if (fresh.data.writer?.runId !== runId || fresh.data.writer?.state !== 'running') return; // cancelled (saved state) or superseded
     if (result.ok) {
       if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
       Object.assign(fresh.data, { script: result.script, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
@@ -134,6 +154,7 @@ async function startWriter(u, p, action, via) {
     } else fresh.data.writer = { state: 'failed', action, route: pick.id, finishedAt: now(), diagnostic: { kind: result.kind, cause: causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
     await saveP(fresh).catch(() => {});
   })();
+  if (SERVERLESS) await work; // a serverless function is frozen after it answers: finish the story inside the request
 }
 
 // ------------------------------------------------------------------ queue
@@ -153,7 +174,7 @@ async function authRoutes(req, res, url, u) {
   const p = url.pathname, m = req.method, ip = ipOf(req), ua = req.headers['user-agent'];
   const need = (role) => { if (!u) throw err(401, 'Sign in first.'); if (!atLeast(u.role, role)) throw err(403, 'Your role does not allow this.'); };
   let x;
-  if (p === '/auth/status') return send(res, 200, { setupNeeded: !(await auth.hasOwner()), signedIn: !!u });
+  if (p === '/auth/status') { const setupNeeded = !(await auth.hasOwner()); if (setupNeeded && VERCEL) console.log(`BloxStash owner setup code: ${SETUP_CODE}`); return send(res, 200, { setupNeeded, signedIn: !!u, setupHint: VERCEL ? 'vercel' : 'local' }); }
   if (p === '/auth/setup' && m === 'POST') { const b = await body(req); await auth.setupOwner(b, ip); setCookie(res, await auth.login(b, ip, ua)); return send(res, 200, { ok: true }); }
   if (p === '/auth/login' && m === 'POST') { setCookie(res, await auth.login(await body(req), ip, ua)); return send(res, 200, { ok: true }); }
   if (p === '/auth/logout' && m === 'POST') { await auth.logout(cookies(req).bx_s); setCookie(res, '', 0); return send(res, 200, { ok: true }); }
@@ -164,6 +185,7 @@ async function authRoutes(req, res, url, u) {
   if ((x = p.match(/^\/auth\/invites\/([a-f0-9]{12})$/)) && m === 'DELETE') { need('admin'); await auth.revokeInvite(u, x[1]); return send(res, 200, { ok: true }); }
   if ((x = p.match(/^\/auth\/members\/([\w-]{36})$/)) && m === 'PATCH') { need('admin'); const b = await body(req); if (b.role) await auth.setRole(u, x[1], b.role); if ('disabled' in b) await auth.setDisabled(u, x[1], !!b.disabled); return send(res, 200, { ok: true }); }
   if ((x = p.match(/^\/auth\/members\/([\w-]{36})\/reset$/)) && m === 'POST') { need('admin'); return send(res, 200, { link: `${ORIGIN}/#/reset/${await auth.createReset(u, x[1])}` }); }
+  if (p === '/auth/agent-setup') { if (!u || u.role !== 'owner') throw err(403, 'Only the owner can see the render PC token.'); return send(res, 200, { hubUrl: ORIGIN, agentToken: AGENT_TOKEN }); }
   if (p === '/auth/audit') { need('admin'); return send(res, 200, { audit: await auth.auditLog() }); }
   return send(res, 404, { error: 'no such action' });
 }
@@ -213,7 +235,7 @@ async function apiRoutes(req, res, url, u) {
   if ((x = p.match(/^\/api\/projects\/([\w-]+)\/(write|cancel-write|approve-story|approve-stills|cancel-render|save-version)$/)) && m === 'POST') {
     editor(); const b = await body(req); const pr = await getP(u, x[1], true); const a = x[2];
     if (a === 'write') { await startWriter(u, pr, ['generate', 'rewrite', 'hook', 'fit'].includes(b.action) ? b.action : 'generate', b.via); return send(res, 200, await view(u, await loadP(pr.id))); }
-    if (a === 'cancel-write') { runs.get(pr.id)?.ac.abort(); runs.delete(pr.id); if (pr.data.writer?.state === 'running') { pr.data.writer = { ...pr.data.writer, state: 'cancelled', finishedAt: now() }; await saveP(pr); } return send(res, 200, await view(u, pr)); }
+    if (a === 'cancel-write') { runs.get(pr.id)?.ac.abort(); runs.delete(pr.id); /* serverless: the saved "cancelled" state stops the run from writing */ if (pr.data.writer?.state === 'running') { pr.data.writer = { ...pr.data.writer, state: 'cancelled', finishedAt: now() }; await saveP(pr); } return send(res, 200, await view(u, pr)); }
     if (a === 'save-version') { if (!pr.data.script) throw err(409, 'No script yet.'); pr.data.scriptVersions = [...(pr.data.scriptVersions || []), { n: (pr.data.scriptVersions || []).length + 1, at: now(), script: pr.data.script, source: 'saved by you' }].slice(-30); return send(res, 200, await view(u, await saveP(pr))); }
     if (a === 'approve-story') {
       const words = (pr.data.script || '').split(/\s+/).filter(Boolean).length;
@@ -259,7 +281,7 @@ async function apiRoutes(req, res, url, u) {
 async function agentRoutes(req, res, url) {
   const tok = String(req.headers.authorization || '').replace(/^Bearer /, '');
   if (tok.length !== AGENT_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(AGENT_TOKEN))) return send(res, 401, { error: 'bad agent token' });
-  const p = url.pathname; const b = req.method === 'POST' ? await body(req, 5e6) : {};
+  const p = url.pathname; const b = req.method === 'POST' ? await body(req, 4e6) : {};
   await metaSet('agent', { seen: now(), name: STR(b.agent || (await metaGet('agent', {}))?.name, 60) });
   // a restarted agent takes back its unfinished jobs at once (it reattaches to renders still running on the PC)
   if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
@@ -307,10 +329,15 @@ function serveUI(req, res, url) {
   fs.createReadStream(file).pipe(res);
 }
 
-http.createServer(async (req, res) => {
+/** one request (Vercel calls this through api/hub.mjs; the local server below calls it too) */
+export async function handler(req, res) {
   const url = new URL(req.url, ORIGIN);
+  const fwd = url.searchParams.get('__p'); // vercel.json rewrites /api/*, /auth/*, /agent/*, /healthz to the function with the original path here
+  if (fwd && /^\/(api|auth|agent|healthz)/.test(fwd)) { url.pathname = fwd; url.searchParams.delete('__p'); }
+  if (MISSING.length) return send(res, 503, { ok: false, error: `Server settings missing in Vercel > Settings > Environment Variables: ${MISSING.join(', ')}. Add them, then Redeploy.` });
+  await ready;
   try {
-    if (url.pathname === '/healthz') return send(res, 200, { ok: true, db: db.kind, storage: store.kind, agent: await agentInfo() });
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true, host: VERCEL ? 'vercel' : 'local', db: db.kind, storage: store.kind, agent: await agentInfo() });
     if (url.pathname.startsWith('/_store/') && store.serve) return store.serve(req, res, url);
     if (url.pathname.startsWith('/agent/')) return await agentRoutes(req, res, url);
     const isApi = url.pathname.startsWith('/api/'), isAuth = url.pathname.startsWith('/auth/');
@@ -324,7 +351,12 @@ http.createServer(async (req, res) => {
     if (!res.headersSent) send(res, Number.isInteger(e.code) ? e.code : 500, { error: Number.isInteger(e.code) ? e.message : 'Server error' });
     if (!Number.isInteger(e.code)) console.error(e);
   }
-}).listen(PORT, HOST, () => console.log(`BloxStash hub on ${HOST}:${PORT} (${ORIGIN}); database ${db.kind}, storage ${store.kind}`));
+}
 
-// a writer that was running when the server restarted can never finish: say so (the script is unchanged)
-for (const r of await db.q("SELECT id, data FROM projects")) { const d = JSON.parse(r.data); if (d.writer?.state === 'running') { d.writer = { ...d.writer, state: 'interrupted', finishedAt: now() }; await db.q('UPDATE projects SET data=$1 WHERE id=$2', [JSON.stringify(d), r.id]); } }
+// local server (this PC): node server/hub.mjs
+if (!VERCEL && process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await ready;
+  http.createServer(handler).listen(PORT, HOST, () => console.log(`BloxStash hub on ${HOST}:${PORT} (${ORIGIN}); database ${db.kind}, storage ${store.kind}${SERVERLESS ? ' (serverless mode)' : ''}`));
+  // a writer that was running when the server restarted can never finish: say so (the script is unchanged)
+  for (const r of await db.q("SELECT id, data FROM projects")) { const d = JSON.parse(r.data); if (d.writer?.state === 'running') { d.writer = { ...d.writer, state: 'interrupted', finishedAt: now() }; await db.q('UPDATE projects SET data=$1 WHERE id=$2', [JSON.stringify(d), r.id]); } }
+}

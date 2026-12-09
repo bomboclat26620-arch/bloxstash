@@ -1,7 +1,7 @@
 // Video/file storage for the online hub.
 // Supabase Storage (Free: 1 GB, private bucket) when SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY are set: the render agent
 // uploads straight to Supabase with one-time signed upload URLs, and people download with short-lived signed URLs, so
-// videos never pass through Render (Render Free bandwidth stays small). Endpoints as in supabase/storage-js.
+// videos never pass through the hub (Vercel bandwidth stays small). Endpoints as in supabase/storage-js.
 // Without Supabase (testing on this PC): a local folder, with HMAC-signed URLs served by the hub itself.
 import fs from 'node:fs';
 import path from 'node:path';

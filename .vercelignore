@@ -1,0 +1,12 @@
+# Only what the online hub needs goes to Vercel: online/, api/, server/, local-worker/, .claude/skills/, package files.
+video-engine/
+src/
+factory-skills/
+tests/
+docs/
+public/
+.cache/
+*.bat
+*.ps1
+index.html
+vite.config.*

@@ -4,10 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export async function openDb({ url = process.env.DATABASE_URL, file } = {}) {
+export async function openDb({ url = process.env.DATABASE_URL, file, max = 4 } = {}) {
   if (url) {
     const { default: pg } = await import('pg');
-    const pool = new pg.Pool({ connectionString: url, max: 4, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
+    const pool = new pg.Pool({ connectionString: url, max, idleTimeoutMillis: 10000, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
     const q = async (sql, params = []) => (await pool.query(sql, params)).rows;
     return { kind: 'postgres', q, one: async (s, p) => (await q(s, p))[0] || null, exec: (s) => pool.query(s), close: () => pool.end() };
   }

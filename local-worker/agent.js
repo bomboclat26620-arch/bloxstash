@@ -2,7 +2,7 @@
 // Outbound only (no ports opened): it polls the online hub for queued videos, mirrors each one into a normal local
 // Video Maker project, runs the real roblox-reels pipeline through the worker (voice, word timing, shot plan, stills,
 // 3D render, captions skill, QA, 50-60 s rule), and uploads the stills sheet or the finished files to storage.
-// Config in .env.local:  HUB_URL=https://<your-app>.onrender.com   AGENT_TOKEN=<from the Render dashboard>
+// Config in .env.local:  HUB_URL=https://<your-app>.vercel.app   AGENT_TOKEN=<site > Members > Render PC (owner only)>
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ const TOKEN = envKey('AGENT_TOKEN') || (fs.existsSync(path.join(ENGINE, 'hub', '
 const WORKER = Number(process.env.WORKER_PORT || 5200);
 const MAP = path.join(ENGINE, 'agent-projects.json'); // hub project id -> local project id
 const NAME = os.hostname();
-if (!TOKEN) { console.error('AGENT_TOKEN missing: add it to .env.local (copy it from your Render dashboard).'); process.exit(1); }
+if (!TOKEN) { console.error('AGENT_TOKEN missing: add it to .env.local (copy it from the site: Members > Render PC, owner only).'); process.exit(1); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toLocaleTimeString(), ...a);
 

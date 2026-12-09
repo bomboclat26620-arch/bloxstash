@@ -1,0 +1,32 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm install --omit=dev --no-audit --no-fund",
+  "buildCommand": "node server/vercel-check.mjs",
+  "outputDirectory": "online",
+  "functions": {
+    "api/hub.mjs": {
+      "maxDuration": 60,
+      "includeFiles": "{.claude/skills/roblox-reels/**,.claude/skills/roblox-in-this-town/**,.claude/skills/captions/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/hub?__p=/api/:path*" },
+    { "source": "/auth/:path*", "destination": "/api/hub?__p=/auth/:path*" },
+    { "source": "/agent/:path*", "destination": "/api/hub?__p=/agent/:path*" },
+    { "source": "/healthz", "destination": "/api/hub?__p=/healthz" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "same-origin" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" }
+      ]
+    },
+    { "source": "/(index.html|sw.js|app.js|style.css)?", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+  ]
+}
