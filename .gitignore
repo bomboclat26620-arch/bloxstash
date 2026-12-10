@@ -50,3 +50,5 @@ video-engine/.test-render-*/
 video-engine/skills-pending.json
 video-engine/voice-test/
 video-engine/trash/
+video-engine/caption-test/
+video-engine/voice-test/

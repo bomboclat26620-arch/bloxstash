@@ -3,6 +3,17 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.8.1 - 2026-12-10
+- Fix: "1 caption(s) outside the Shorts safe zone: CREATING A VIBRANT". The line-break layout measured text at normal
+  size while the check looks at the largest size of the caption pop (plus outline and shadow), so a 3-word line could
+  pass layout and still fail the check. The layout now measures at the pop's largest size, stays inside the safe
+  window, moves a caption that is too low or too high back into the safe band, and lays a caption out again with a
+  narrower width if it still does not fit. Project copy: local-worker/py/captions_project.py (the skill's captions.py is
+  unchanged).
+- Fix: HTTP 429 was one generic "rate limit". Now: quota exhausted ("no credits left": no automatic retries, the
+  project keeps its story, the other connected providers are offered), billing restriction, and a temporary rate limit
+  (Retry-After is reported). No provider is switched silently.
+
 ## v1.8.0 - 2026-12-10
 - Connect AI: Third-party inference gateway. Gateway base URL (local or hosted), protocol (Anthropic Messages or
   OpenAI Chat Completions; each implemented from its published format), API path, authentication scheme (x-api-key by

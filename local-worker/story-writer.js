@@ -116,7 +116,7 @@ export function brief(p, action, lib = library()) {
 }
 
 // ------------------------------------------------------------------ diagnostics
-const ACTIONS = { unreachable: ['Test Connect AI', 'Open AI settings', 'Retry'], auth: ['Open AI settings', 'Retry'], rate_limit: ['Retry later'], timeout: ['Retry'], not_configured: ['Open AI settings'], provider_error: ['Retry later'], invalid_response: ['Retry'], not_found: ['Open AI settings'] };
+const ACTIONS = { unreachable: ['Test Connect AI', 'Open AI settings', 'Retry'], auth: ['Open AI settings', 'Retry'], rate_limit: ['Retry later'], quota_exhausted: ['Open Connect AI', 'Choose another connected provider', 'Add credits at the provider'], billing_restricted: ['Open Connect AI', 'Choose another connected provider'], timeout: ['Retry'], not_configured: ['Open AI settings'], provider_error: ['Retry later'], invalid_response: ['Retry'], not_found: ['Open AI settings'] };
 function diagnose(kind, details, route) {
   const possible = {
     unreachable: route === 'claude-code' ? ['The gateway in ~/.claude/settings.json (ANTHROPIC_BASE_URL) is not running', 'Proxy or firewall blocking the connection'] : ['No internet connection', 'Provider endpoint unreachable from this PC', 'Proxy or firewall blocking the connection'],

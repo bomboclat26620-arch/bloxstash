@@ -396,7 +396,7 @@ const STEP_FN = {
     const cdir = path.join(dir, 'out', 'captions');
     fs.mkdirSync(cdir, { recursive: true });
     const c = p.captions;
-    const args = [path.join(SKILL, 'captions.py'), path.join(dir, 'story', 'voice', 'words.json'), cdir, '--w', String(pre.w), '--h', String(pre.h), '--fps', String(plan.fps), '--frames', String(plan.totalFrames),
+    const args = [path.join(PYDIR, 'captions_project.py'), path.join(dir, 'story', 'voice', 'words.json'), cdir, '--w', String(pre.w), '--h', String(pre.h), '--fps', String(plan.fps), '--frames', String(plan.totalFrames),
       '--max-width', String(c.maxWidth), '--max-words', String(c.maxWords), '--y', String(c.y), '--size', String(c.size), '--case', c.case === 'lower' ? 'lower' : 'upper', '--font', FONT];
     if (c.keys) args.push('--keys', c.keys);
     const r = await exec(job, PY, args, { cwd: dir });

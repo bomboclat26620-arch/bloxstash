@@ -37,7 +37,9 @@ const CAUSE = {
   auth: 'The API key was rejected (invalid or revoked key).',
   forbidden: 'The key is valid but not allowed to do this (permissions or plan).',
   not_found: 'The model or endpoint does not exist for this key.',
-  rate_limit: 'Rate limit or quota exceeded at the provider.',
+  rate_limit: 'Temporary rate limit at the provider: too many requests in a short time.',
+  quota_exhausted: 'The provider reports no usable quota or credits left for this API key. Retrying will not help until credits are added or another provider is chosen.',
+  billing_restricted: 'The provider blocked usage because of a billing or account restriction (not a rate limit).',
   provider_error: 'The provider had an internal error or is unavailable.',
   invalid_response: 'The provider answered with something that is not a usable response.',
   not_configured: 'No API key is saved for this provider.',
@@ -64,10 +66,15 @@ async function call(url, opts = {}, { timeoutMs = 20000, signal } = {}) {
   let json = null; try { json = JSON.parse(text); } catch { /* checked below */ }
   if (!res.ok) {
     const keyBad = res.status === 400 && /API[_ ]KEY[_ ]INVALID|API key not valid/i.test(text); // Gemini reports a bad key as 400
-    const kind = res.status === 401 || keyBad ? 'auth' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 || res.status === 413 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
+    // HTTP 429 is not one problem: 'no credits / quota' never clears by retrying, a rate limit does (after Retry-After)
+    const low = text.toLowerCase();
+    const quota = res.status === 429 && /insufficient_quota|exceeded your current quota|no credits|out of credits|run out of credits|add credits|quota exceeded/.test(low);
+    const billing = (res.status === 402 || res.status === 403) && /billing|payment required|billing_hard_limit|payment method/.test(low);
+    const kind = res.status === 401 || keyBad ? 'auth' : quota ? 'quota_exhausted' : billing ? 'billing_restricted' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 || res.status === 413 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
+    const retryAfter = Number(res.headers.get('retry-after')) || null;
     // provider message without echoing any key (keys are only ever sent in headers)
     const msg = scrub(String(json?.error?.message || json?.detail?.message || json?.message || text)).slice(0, 200);
-    throw new ProviderError(kind, `HTTP ${res.status}: ${causeOf(kind)} ${msg}`, { status: res.status });
+    throw new ProviderError(kind, `HTTP ${res.status}: ${causeOf(kind)} ${msg}${retryAfter && kind === 'rate_limit' ? ` The provider asks to wait ${retryAfter} s before trying again.` : ''}`, { status: res.status, retryAfter });
   }
   if (json === null) throw new ProviderError('invalid_response', causeOf('invalid_response'));
   return json;

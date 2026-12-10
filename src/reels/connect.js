@@ -21,7 +21,7 @@ const INFO = {
   elevenlabs: { name: 'ElevenLabs', does: 'Narration voice for the Roblox Reels engine (when a project picks ElevenLabs).', placeholder: 'xi-... / sk_...', url: 'https://elevenlabs.io/app/settings/api-keys' },
 };
 const LABEL = { connected: 'CONNECTED', failed: 'NOT CONNECTED', untested: 'Saved, not tested', none: 'Not configured' };
-const KIND = { auth: 'Authentication failed', forbidden: 'Not allowed', not_found: 'Model unavailable', rate_limit: 'Rate limited', unreachable: 'Provider offline / unreachable', timeout: 'Timed out', provider_error: 'Provider error', invalid_response: 'Invalid response', not_configured: 'Not configured' };
+const KIND = { quota_exhausted: 'No credits or quota left at the provider', billing_restricted: 'Billing restriction at the provider',  auth: 'Authentication failed', forbidden: 'Not allowed', not_found: 'Model unavailable', rate_limit: 'Rate limited', unreachable: 'Provider offline / unreachable', timeout: 'Timed out', provider_error: 'Provider error', invalid_response: 'Invalid response', not_configured: 'Not configured' };
 const FIX = {
   auth: 'Create a new key on the provider site, paste it here, Save, then Test Connection.',
   forbidden: 'Check the key\'s permissions, project or billing plan on the provider site.',
