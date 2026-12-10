@@ -26,11 +26,16 @@ function skillMdFor(name, task, text) {
   if (name === 'roblox-in-this-town' && text.includes('## Workflow')) return text.slice(0, text.indexOf('## Workflow'));
   return text;
 }
-function refsFor(name, task, dir) {
+// a skill's files: from .claude/skills on disk, or (extra) from an installed package kept in the database
+function reader(name, extra) {
+  const held = extra?.[name];
+  if (held) return { read: (r) => (held[r] == null ? null : Buffer.from(held[r], 'base64').toString('utf8')), refs: () => Object.keys(held).filter((k) => /^references\/[^/]+$/.test(k)).map((k) => k.slice(11)) };
+  const dir = path.join(SK, name), rd = path.join(dir, 'references');
+  return { read: (r) => (fs.existsSync(path.join(dir, r)) ? fs.readFileSync(path.join(dir, r), 'utf8') : null), refs: () => (fs.existsSync(rd) ? fs.readdirSync(rd) : []) };
+}
+function refsFor(name, task, src) {
   if (KNOWN_REFS[name]) return KNOWN_REFS[name][task] || [];
-  const rd = path.join(dir, 'references');
-  if (!fs.existsSync(rd)) return [];
-  return fs.readdirSync(rd).filter((f) => /\.(md|txt)$/i.test(f) && TASK_WORDS[task].test(f)).sort().slice(0, 4).map((f) => `references/${f}`);
+  return src.refs().filter((f) => /\.(md|txt)$/i.test(f) && TASK_WORDS[task].test(f)).sort().slice(0, 4).map((f) => `references/${f}`);
 }
 /**
  * The instructions for `task` ('story' | 'scenes' | 'fit') from the selected skills, in selection order, within a size
@@ -38,16 +43,17 @@ function refsFor(name, task, dir) {
  * only if the budget forces it, and then marked); references are added while room is left. Returns what was really
  * included so the record can say it.
  */
-export function instructionPack(selected, task = 'story', route = '') {
+export function instructionPack(selected, task = 'story', route = '', extra = null) {
   const budget = route === 'groq' ? 16000 : 90000; // Groq's free tier: 8,000 tokens a minute for prompt + answer
   const items = [], skipped = [], conflicts = [];
   for (const name of selected) {
     if (STAGE_ONLY[name]) { skipped.push({ name, why: `applied at the ${STAGE_ONLY[name]} stage, not to ${task === 'scenes' ? 'scene planning' : 'story writing'}` }); continue; }
-    const dir = path.join(SK, name);
-    const md = skillMdFor(name, task, body(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8')));
+    const src = reader(name, extra), main = src.read('SKILL.md');
+    if (main == null) throw new Error(`SKILL.md of ${name} cannot be read`);
+    const md = skillMdFor(name, task, body(main));
     const c = conflictsIn(md); if (c.length && !DEFAULT_SKILLS.includes(name)) conflicts.push({ name, ignored: c });
     items.push({ name, file: `${name}/SKILL.md`, text: md, core: true });
-    for (const r of refsFor(name, task, dir)) if (fs.existsSync(path.join(dir, r))) items.push({ name, file: `${name}/${r}`, text: body(fs.readFileSync(path.join(dir, r), 'utf8')), core: false });
+    for (const r of refsFor(name, task, src)) { const t = src.read(r); if (t != null) items.push({ name, file: `${name}/${r}`, text: body(t), core: false }); }
   }
   // every selected skill keeps its SKILL.md; when they do not fit, each is cut to an equal share (and marked)
   const cores = items.filter((i) => i.core), coreLen = cores.reduce((n, i) => n + i.text.length, 0);

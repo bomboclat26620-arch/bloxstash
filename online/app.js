@@ -283,9 +283,9 @@ async function projectPage(id) {
     box.innerHTML = `<p class="fine">From the render PC (${esc(new Date(r.updatedAt || Date.now()).toLocaleString())}): engine <b>${esc(r.engine)}</b> · renderer ${esc(r.renderEngine || r.renderer)} · template ${esc(r.templateUsed || r.template || '')}</p><table class="mini"><tr><th>Skill</th><th>Selected</th><th>Loaded</th><th>Used for</th><th>Version</th></tr>${(r.skills || []).map((s) => `<tr><td>${esc(s.name)}${s.engine ? ' (renderer)' : ''}</td><td>${s.selected ? 'yes' : 'no'}</td><td>${s.loaded ? 'yes' : 'no'}</td><td>${esc((s.uses || []).map((u) => u.what).join(', ') || '—')}</td><td>${esc(String(r.skillVersions?.[s.name] || s.version || '').slice(0, 12))}</td></tr>`).join('')}</table>
       <p class="fine">Scripts run: ${esc([...new Set((r.scriptsExecuted || []).map((x) => String(x.script || x).split(/[\\/]/).pop()))].join(', ') || 'none recorded')}</p>`; }).catch(() => { const box = $('#recbox'); if (box) box.innerHTML = '<p class="fine">The record could not be loaded.</p>'; });
   // Production Skills: every installed skill (website + render PC); at least one; Save Skills stores it on THIS project
-  api('/api/skills').then((sk) => {
+  api(`/api/skills?project=${encodeURIComponent(p.id)}`).then((sk) => {
     const box = $('#skillsbox'); if (!box) return;
-    const info = (n) => sk.server.find((s) => s.name === n) || (sk.pc || []).find((s) => s.name === n) || null;
+    const info = (n) => sk.server.find((s) => s.name === n) || (sk.installed || []).find((s) => s.name === n) || (sk.pc || []).find((s) => s.name === n) || null;
     const saved = p.skills?.length ? [...p.skills] : [...sk.defaults];
     let cur = [...saved];
     const draw = () => {
@@ -295,7 +295,7 @@ async function projectPage(id) {
       <p class="callout">The renderer is always <b>roblox-reels</b> (three.js + React Three Fiber + Remotion + FFmpeg). Story skills guide the writer; <b>captions</b> burns word-synced captions only when selected. Roblox Studio is never used.</p>
       ${missing.length ? `<p class="callout bad">Not installed: <b>${esc(missing.join(', '))}</b>. Writing and rendering stop before they start while it is selected; your story is kept. ${ed ? '<button class="small" data-a="sk-rmmissing">Remove missing skill</button>' : ''}</p>` : ''}
       ${!p.skills?.length ? '<p class="fine">This project was made before skill selection; it used the three default skills. Save Skills stores that on it.</p>' : ''}
-      ${[...sk.selectable, ...missing].map((n) => { const s = info(n), on = cur.includes(n), here = sk.server.some((x) => x.name === n && x.available);
+      ${[...sk.selectable, ...missing].map((n) => { const s = info(n), on = cur.includes(n), here = sk.server.some((x) => x.name === n && x.available) || (sk.installed || []).some((x) => x.name === n);
         return `<label class="skill-card ${on ? 'on' : ''}"><input type="checkbox" data-sk="${esc(n)}" ${on ? 'checked' : ''} ${ed ? '' : 'disabled'}><div><b>${esc(s?.title || n)}</b>${sk.defaults.includes(n) ? ' <span class="badge">default</span>' : ''}${n === 'roblox-reels' ? ' <span class="badge ok">renderer</span>' : ''}${on ? ` <span class="badge ok">#${cur.indexOf(n) + 1}</span>` : ''}${!sk.selectable.includes(n) ? ' <span class="badge bad">not installed</span>' : ''}
           <small>${esc((s?.description || '').slice(0, 200))}</small><small class="fine">${s?.version || s?.commit ? `version ${esc(String(s.version || s.commit).slice(0, 12))}` : ''}${s?.repo ? ` · ${esc(s.repo)}` : ''}${s?.license ? ` · ${esc(typeof s.license === 'string' ? s.license : s.license.kind || '')}` : ''} · ${here ? 'on the website and the render PC' : 'on the render PC only (render-time instructions; write the story in the PC app)'}</small></div></label>`; }).join('')}
       ${ed ? `<div class="row"><button class="small" data-a="sk-save">Save Skills</button><button class="ghost small" data-a="sk-all">Select all</button><button class="ghost small" data-a="sk-clear">Clear (keep first)</button><button class="ghost small" data-a="sk-reset">Reset to Default Skills</button><button class="ghost small" data-a="sk-default" title="New projects start with this selection; this project is not changed by it">Use for new projects</button></div>` : ''}
@@ -619,14 +619,140 @@ async function worldsPage(fromId = null) {
 }
 
 // ------------------------------------------------------------------ Skills
+// ---- imported skills and plugins (server/packages-hub.mjs): install from GitHub or this computer, then manage
+const PKG_STATUS = { ready: ['Ready', 'ok'], disabled: ['Disabled', 'warn'], error: ['Error', 'bad'], waiting_pc: ['Waiting for Render PC', 'warn'], installing: ['Installing on Render PC', 'warn'] };
+const DEST = { website: 'Website (everyone)', pc: 'Render PC', project: 'One project', personal: 'My account' };
+let PKG = null, DLG = null;
+const ext = (url, label) => (/^https:\/\/github\.com\//.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : esc(label));
+function pkgCard(k) {
+  const [label, cls] = PKG_STATUS[k.status] || [k.status, ''], s = k.source || {};
+  const btn = (a, t, extra = 'ghost') => `<button class="${extra} small" data-a="${a}" data-id="${k.id}">${t}</button>`;
+  return `<div class="card skill"><div class="story-head"><h3>${esc(k.name)}</h3><span class="badge">${k.type === 'plugin' ? 'Plugin' : 'Skill'}</span><span class="badge ${cls}">${esc(label)}</span></div>
+    <p class="fine">${esc(k.description || '')}</p>
+    <dl class="props" style="margin-top:8px"><dt>Source</dt><dd>${s.type === 'github' ? ext(s.url, s.repo) : `uploaded ${esc(s.file || '')}`}</dd><dt>Commit</dt><dd>${esc(s.commit ? s.commit.slice(0, 7) : '—')}</dd><dt>Version</dt><dd>${esc(k.version || '—')}</dd><dt>Installed to</dt><dd>${esc(DEST[k.destination])}</dd><dt>License</dt><dd>${esc(k.license || 'none found')}</dd><dt>Files</dt><dd>${esc(k.fileCount)}</dd>${k.type === 'plugin' ? `<dt>Skills</dt><dd>${esc(k.skills.join(', '))}</dd>` : ''}<dt>Installed</dt><dd>${esc(new Date(k.installedAt).toLocaleString())} by ${esc(k.installedBy || '?')}</dd></dl>
+    ${k.error ? `<p class="fine" style="color:#fca5a5">${esc(k.error)}</p>` : ''}${k.updateAvailable ? `<p class="callout">Update available: ${esc(s.commit.slice(0, 7))} → ${esc(k.latest.slice(0, 7))}</p>` : ''}
+    <div class="row">${btn('pk-open', 'Open')}${k.canManage ? `${btn(k.enabled ? 'pk-disable' : 'pk-enable', k.enabled ? 'Disable' : 'Enable')}${s.type === 'github' ? btn(k.updateAvailable ? 'pk-update' : 'pk-check', k.updateAvailable ? 'Update' : 'Check for update', k.updateAvailable ? '' : 'ghost') : ''}${k.hasPrevious ? btn('pk-rollback', 'Roll back') : ''}${btn('pk-reinstall', 'Reinstall')}${btn('pk-uninstall', 'Uninstall', 'danger')}` : ''}</div></div>`;
+}
+function dialogHTML() {
+  const d = DLG, r = d.result, gh = d.tab === 'github';
+  const items = r ? [...r.skills, ...r.plugins] : [];
+  const item = (i) => { const key = `${i.type}|${i.path}`; return `<label class="skill-card ${d.picks.has(key) ? 'on' : ''}"><input type="checkbox" data-pick="${esc(key)}" ${d.picks.has(key) ? 'checked' : ''} ${i.valid ? '' : 'disabled'}><div><b>${esc(i.name)}</b> <span class="badge">${i.type === 'plugin' ? 'Plugin' : 'Skill'}</span>${i.valid ? '' : ' <span class="badge bad">Cannot install</span>'}
+      <small>${esc((i.description || '').slice(0, 240))}</small>
+      <small class="fine">folder ${esc(i.path)} · ${i.fileCount} files · ${(i.bytes / 1024).toFixed(0)} KB · version ${esc(i.version || '—')} · author ${esc(i.author || '—')} · license ${esc(i.license || 'none found')}${i.type === 'plugin' ? ` · skills: ${esc(i.skills.map((x) => x.name).join(', ') || 'none')}` : ''}</small>
+      <small class="fine">Permissions: ${esc(i.permissions.join(' '))}</small>
+      ${i.dependencies.length ? `<small class="fine">Needs (not installed automatically): ${esc(i.dependencies.join(', '))}</small>` : ''}
+      ${i.problems.length ? `<small style="color:#fca5a5">${esc(i.problems.join(' · '))}</small>` : ''}</div></label>`; };
+  const group = (title, list) => (list.length ? `<span class="eyebrow" style="margin-top:10px">${title} (${list.length})</span>${list.map(item).join('')}` : '');
+  const dests = PKG.destinations;
+  return `<div class="story-head"><h3>Add GitHub Repo / Skill / Plugin</h3><button class="ghost small" data-a="pk-close" aria-label="Close">✕</button></div>
+    <div class="seg"><button class="${gh ? 'on' : ''}" data-a="pk-tab" data-v="github">Install from GitHub</button><button class="${gh ? '' : 'on'}" data-a="pk-tab" data-v="computer">Import from Computer</button></div>
+    ${gh ? `<label><span>GitHub repository URL</span><input data-f="url" value="${esc(d.url)}" placeholder="https://github.com/owner/repository"></label>
+      <label><span>Folder inside the repository (optional)</span><input data-f="sub" value="${esc(d.sub)}" placeholder="path/to/skill"></label>
+      <div class="form-3"><label><span>Branch</span><select data-f="branch"><option value="">Default branch</option>${(d.refs?.branches || []).map((b) => `<option ${d.branch === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
+        <label><span>Tag / version</span><select data-f="tag"><option value="">None</option>${(d.refs?.tags || []).map((b) => `<option ${d.tag === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
+        <label><span>Commit (optional)</span><input data-f="commit" value="${esc(d.commit)}" placeholder="full or short hash"></label></div>
+      <button class="ghost small" data-a="pk-refs">Load branches and tags</button>
+      <details><summary>Private repository: connect GitHub</summary>${PKG.github.connected ? `<p class="fine">Connected with a token ending ${esc(PKG.github.last4)}.</p><button class="danger small" data-a="pk-token-del">Disconnect GitHub</button>` : `<p class="fine">Create a fine-grained token on GitHub with read-only "Contents" access to the repositories you choose. It is stored encrypted on the server and never shown again.</p><label><span>GitHub token</span><input type="password" data-f="token" autocomplete="off"></label><button class="ghost small" data-a="pk-token-save">Connect GitHub</button>`}</details>`
+    : `<label><span>ZIP file (up to ${Math.round(PKG.uploadLimit / 1048576)} MB)</span><input type="file" data-file="zip" accept=".zip,application/zip"></label>
+      <label><span>…or a skill / plugin folder</span><input type="file" data-file="folder" webkitdirectory multiple></label>
+      ${d.upload ? `<p class="fine">Chosen: <b>${esc(d.upload.filename)}</b></p>` : '<p class="fine">Nothing chosen yet. If your browser cannot pick folders, zip the folder and use the ZIP field.</p>'}`}
+    <div class="row"><button class="small" data-a="pk-inspect" ${d.busy ? 'disabled' : ''}>${gh ? 'Inspect Repository' : 'Inspect Package'}</button><button class="ghost small" data-a="pk-close">Cancel</button>${d.busy ? `<span class="fine">${esc(d.busy)}</span>` : ''}</div>
+    ${d.error ? `<p class="callout bad">${esc(d.error)}</p>` : ''}
+    ${d.done ? d.done.map((x) => `<p class="callout ${x.ok ? 'ok' : 'bad'}">${esc(x.name || x.path)}: ${x.ok ? (x.waiting ? 'sent to the render PC. It shows Ready once the PC has installed it.' : 'installed and loaded.') : esc(x.error)}</p>`).join('') : ''}
+    ${r ? `<p class="fine">${r.source.type === 'github' ? `${esc(r.source.repo)}${r.source.ref ? ` @ ${esc(r.source.ref)}` : ''} · commit ${esc((r.source.commit || '—').slice(0, 7))}` : esc(r.source.file)}</p>
+      ${r.note ? `<p class="callout bad">${esc(r.note)}</p>` : ''}${group('Skills', r.skills)}${group('Plugins', r.plugins)}
+      ${r.unsupported.length ? `<span class="eyebrow" style="margin-top:10px">Not supported</span>${r.unsupported.map((x) => `<p class="fine"><b>${esc(x.name)}</b> (${esc(x.path)}): ${esc(x.why)}</p>`).join('')}` : ''}
+      ${items.length ? `<div class="form-2"><label><span>Install to</span><select data-f="destination">${dests.map((v) => `<option value="${v}" ${d.destination === v ? 'selected' : ''}>${esc(DEST[v])}</option>`).join('')}</select></label>
+        ${d.destination === 'project' ? `<label><span>Project</span><select data-f="projectId">${d.projects.map((p) => `<option value="${p.id}" ${d.projectId === p.id ? 'selected' : ''}>${esc(p.title)}</option>`).join('')}</select></label>` : '<span></span>'}</div>
+        ${d.destination === 'pc' ? '<p class="callout">The files are copied into the skills folder on your PC. Only install packages you trust: your Claude Code sessions in that folder can also read them.</p>' : ''}
+        <button class="big" data-a="pk-install" ${d.picks.size && !d.busy ? '' : 'disabled'}>Install Selected (${d.picks.size})</button>` : ''}` : ''}`;
+}
+function drawDialog() { const el = $('#pkgDlg'); if (!el || !DLG) return; el.innerHTML = dialogHTML(); if (!el.open) el.showModal(); }
+function readDialog() { const el = $('#pkgDlg'); if (!el || !DLG) return; for (const i of el.querySelectorAll('[data-f]')) if (i.dataset.f !== 'token') DLG[i.dataset.f] = i.value.trim(); }
+const dialogSource = () => (DLG.tab === 'github'
+  ? { type: 'github', url: DLG.url, sub: DLG.sub, ref: DLG.tag || DLG.branch, refType: DLG.tag ? 'tag' : DLG.branch ? 'branch' : '', commit: DLG.commit }
+  : DLG.upload);
+const b64 = (file) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error(`Could not read ${file.name}`)); r.readAsDataURL(file); });
+async function takeFiles(input) {
+  const list = [...input.files]; if (!list.length) return;
+  const size = list.reduce((n, f) => n + f.size, 0);
+  DLG.result = null; DLG.picks = new Set(); DLG.done = null; DLG.error = null; DLG.upload = null;
+  if (size > PKG.uploadLimit) DLG.error = `That is ${(size / 1048576).toFixed(1)} MB. The limit is ${PKG.uploadLimit / 1048576} MB.`;
+  else if (input.dataset.file === 'zip') DLG.upload = { type: 'zip', filename: list[0].name, data: await b64(list[0]) };
+  else DLG.upload = { type: 'files', filename: (list[0].webkitRelativePath || list[0].name).split('/')[0], files: await Promise.all(list.filter((f) => !/(^|\/)(node_modules|\.git)\//.test(f.webkitRelativePath)).map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await b64(f) }))) };
+  drawDialog();
+}
+async function dialogAction(a, el) {
+  if (a === 'pk-close') { $('#pkgDlg').close(); DLG = null; return skillsPage(); }
+  readDialog();
+  const work = async (label, fn) => { DLG.busy = label; DLG.error = null; drawDialog(); try { await fn(); } catch (e) { DLG.error = e.message; } if (DLG) { DLG.busy = null; drawDialog(); } };
+  if (a === 'pk-tab') { DLG.tab = el.dataset.v; DLG.result = null; DLG.picks = new Set(); DLG.error = null; DLG.done = null; return drawDialog(); }
+  if (a === 'pk-refs') return work('Reading GitHub…', async () => { DLG.refs = await api('/api/packages/refs', 'POST', { url: DLG.url }); });
+  if (a === 'pk-token-save') { const t = $('#pkgDlg [data-f="token"]').value; return work('Saving…', async () => { PKG.github = await api('/api/packages/github-token', 'PUT', { token: t }); }); }
+  if (a === 'pk-token-del') return work('Disconnecting…', async () => { PKG.github = await api('/api/packages/github-token', 'DELETE'); });
+  if (a === 'pk-inspect') return work('Inspecting…', async () => {
+    const source = dialogSource(); if (!source) throw new Error('Choose a ZIP file or a folder first.');
+    DLG.result = null; DLG.done = null; DLG.picks = new Set();
+    DLG.result = await api('/api/packages/inspect', 'POST', { source });
+    const valid = [...DLG.result.skills, ...DLG.result.plugins].filter((i) => i.valid);
+    if (valid.length === 1) DLG.picks.add(`${valid[0].type}|${valid[0].path}`);
+  });
+  if (a === 'pk-install') return work('Installing…', async () => {
+    const source = { ...dialogSource() }; if (source.type === 'github') source.at = DLG.result.source.commit; // exactly what was previewed
+    const r = await api('/api/packages/install', 'POST', { source, picks: [...DLG.picks].map((k) => { const [type, path] = k.split('|'); return { type, path }; }), destination: DLG.destination, projectId: DLG.destination === 'project' ? DLG.projectId : null });
+    DLG.done = r.results; PKG = r; DLG.picks = new Set(r.results.filter((x) => !x.ok).length ? DLG.picks : []);
+  });
+}
+async function packageAction(a, id) {
+  const k = PKG.packages.find((x) => x.id === id);
+  if (a === 'pk-open') {
+    const d = await api(`/api/packages/${id}`);
+    const el = $('#pkgDlg');
+    DLG = null;
+    el.innerHTML = `<div class="story-head"><h3>${esc(d.name)}</h3><button class="ghost small" data-a="pk-close">✕</button></div>${d.contents.map((c) => `<span class="eyebrow" style="margin-top:10px">${esc(c.name)} · ${c.files.length} files</span><p class="fine">${esc(c.files.join(', '))}</p><pre class="pk-md">${esc(c.instructions)}</pre>`).join('')}<p class="fine">Permissions: ${esc((d.permissions || []).join(' '))}</p>`;
+    return el.showModal();
+  }
+  if (a === 'pk-uninstall' && !confirm(`Uninstall ${k.name}? ${k.destination === 'pc' ? 'The PC moves its files to the backup folder.' : 'It is removed from the website.'}`)) return;
+  try {
+    const r = a === 'pk-uninstall' ? await api(`/api/packages/${id}`, 'DELETE') : await api(`/api/packages/${id}/${a.slice(3)}`, 'POST', {});
+    if (a === 'pk-check') toast(r.updateAvailable ? 'An update is available' : 'Already up to date');
+    else toast(a === 'pk-update' && r.upToDate ? 'Already up to date' : k.destination === 'pc' ? 'Sent to the render PC' : 'Done');
+  } catch (e) { toast(e.message); }
+  return skillsPage();
+}
 async function skillsPage() {
-  const s = await api('/api/skills');
+  const [s, pk] = await Promise.all([api('/api/skills'), api('/api/packages')]);
+  PKG = pk;
   const row = (k, where) => `<div class="card skill"><div class="story-head"><h3>${esc(k.title || k.name)}</h3>${k.mandatory ? '<span class="badge">Required</span>' : ''}${k.available === false || k.valid === false ? '<span class="badge bad">Problem</span>' : k.enabled === false ? '<span class="badge warn">Disabled</span>' : '<span class="badge ok">Ready</span>'}</div>
     <p class="fine">${esc(k.description || '')}</p><dl class="props" style="margin-top:8px">${where === 'server' ? `<dt>Used for</dt><dd>${esc(k.usedFor || '')}</dd><dt>Source</dt><dd><a href="${esc(k.source)}" target="_blank" rel="noopener noreferrer">${esc(String(k.source || '').replace('https://github.com/', ''))}</a></dd><dt>Commit</dt><dd>${esc((k.commit || '—').slice(0, 7))}</dd><dt>License</dt><dd>${esc(k.license || '')}</dd>` : `<dt>Repository</dt><dd>${k.url ? `<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.repo || k.url)}</a>` : 'local'}</dd><dt>Version</dt><dd>${esc(k.version || (k.commit ? k.commit.slice(0, 7) : '—'))}</dd><dt>Files</dt><dd>${esc(k.files)}</dd>${k.installedAt ? `<dt>Installed</dt><dd>${esc(new Date(k.installedAt).toLocaleString())}</dd>` : ''}`}</dl>
     ${(k.problems || []).length ? `<p class="fine" style="color:#fca5a5">${esc(k.problems.join(' · '))}</p>` : ''}${k.problem ? `<p class="fine" style="color:#fca5a5">${esc(k.problem)}</p>` : ''}</div>`;
-  shell('skills', `<span class="eyebrow">On the website (story writing for everyone)</span><div class="grid">${s.server.map((k) => row(k, 'server')).join('')}</div>
-    <span class="eyebrow" style="margin-top:8px">On the render PC (3D video, voice, captions, QA)</span>${s.pc ? `<p class="fine">${s.pc.length} skills · reported ${esc(new Date(s.pcAt).toLocaleString())}</p><div class="grid">${s.pc.map((k) => row(k, 'pc')).join('')}</div>` : '<p class="fine">The render PC has not reported its skills yet (it does when it connects).</p>'}
-    <p class="fine">Installing more skills from GitHub, updates and version history run on the render PC and arrive on this page in the next phase. The three required skills can never be removed.</p>`);
+  shell('skills', `${PKG.destinations.length ? '<div class="row"><button class="big" data-a="pk-add">＋ Add GitHub Repo / Skill / Plugin</button></div>' : ''}
+    <span class="eyebrow">On the website (story writing for everyone)</span><div class="grid">${s.server.map((k) => row(k, 'server')).join('')}</div>
+    <span class="eyebrow" style="margin-top:8px">On the render PC (3D video, voice, captions, QA)</span>${s.pc ? `<p class="fine">${s.pc.length} skills · reported ${esc(new Date(s.pcAt).toLocaleString())}</p><div class="grid">${s.pc.map((k) => row(k, 'pc')).join('')}</div>` : '<p class="fine">The render PC has not reported its skills yet. They appear here once it connects.</p>'}
+    <span class="eyebrow" style="margin-top:8px">Added from GitHub or your computer</span>${PKG.packages.length ? `<div class="grid">${PKG.packages.map(pkgCard).join('')}</div>` : '<p class="fine">Nothing added yet.</p>'}
+    <p class="fine">The three required skills can never be removed or replaced. Scripts inside imported packages are stored but never run.</p>
+    <dialog id="pkgDlg" class="pk-dlg"></dialog>`);
+  onClick = async (e) => {
+    const el = e.target.closest('[data-a]'); if (!el) return;
+    const a = el.dataset.a;
+    if (a === 'pk-add') {
+      const projects = (await api('/api/projects')).filter((p) => p.canWrite);
+      DLG = { tab: 'github', url: '', sub: '', branch: '', tag: '', commit: '', refs: null, upload: null, result: null, picks: new Set(), done: null, destination: PKG.destinations[0], projectId: projects[0]?.id || '', projects };
+      return drawDialog();
+    }
+    if (el.dataset.id) return packageAction(a, el.dataset.id);
+    if (a.startsWith('pk-')) return dialogAction(a, el);
+  };
+  onChange = (e) => {
+    if (!DLG) return;
+    if (e.target.dataset.file) return takeFiles(e.target);
+    if (e.target.dataset.pick) { readDialog(); if (e.target.checked) DLG.picks.add(e.target.dataset.pick); else DLG.picks.delete(e.target.dataset.pick); return drawDialog(); }
+    if (e.target.dataset.f === 'destination') { readDialog(); drawDialog(); }
+  };
+  $('#pkgDlg').addEventListener('close', () => { DLG = null; });
+  clearInterval(timer);
+  // while the render PC still has something to do, keep the statuses current (not while the dialog is open)
+  if (PKG.packages.some((k) => k.status === 'waiting_pc' || k.status === 'installing')) timer = setInterval(() => { if (!$('#pkgDlg')?.open && location.hash === '#/skills') skillsPage(); }, 10000);
 }
 
 // ------------------------------------------------------------------ Schedule (Asia/Jakarta by default)

@@ -142,10 +142,26 @@ setInterval(async () => {
   if (ticking) return; ticking = true;
   try { const r = await hub('/agent/tick'); if (r.ran) log(`auto post: ${r.ran} post(s) handled`); } catch (e) { log(`auto post check: ${e.message}`); } finally { ticking = false; }
 }, 60000);
+/** installs, updates and removals asked for on the website: one at a time, each result reported back */
+async function applyPackages() {
+  let any = false;
+  for (let i = 0; i < 10; i++) {
+    const x = await hub('/agent/packages');
+    if (!x.op) break;
+    let error = null;
+    try { await worker('POST', '/api/skills-hub/package', { op: x.op, id: x.id, bundle: x.bundle, source: x.source, enabled: x.enabled }); }
+    catch (e) { error = e.message; }
+    await hub('/agent/package-result', { id: x.id, op: x.op, ok: !error, error, stamp: x.stamp });
+    log(`package "${x.name}" ${x.op}: ${error ? `failed: ${error}` : 'done'}`);
+    any = true;
+  }
+  return any;
+}
 let lastLib = 0, first = true;
 for (;;) {
   try {
     if (await applyLibraryChanges()) lastLib = 0; // edits made on the website: apply them here, then sync at once
+    if (await applyPackages()) lastLib = 0; // report the new skill list straight away
     if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
     const c = await hub('/agent/claim');
     if (c.job) await runJob(c);

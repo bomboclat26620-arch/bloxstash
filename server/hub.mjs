@@ -29,6 +29,7 @@ import { radarBrief } from '../local-worker/radar-brief.js';
 import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
 import { makeGatewayHub } from './gateway-hub.mjs';
 import { makeRouterHub, ROUTER_SCHEMA } from './ai-router-hub.mjs';
+import { makePackagesHub, PACKAGES_SCHEMA, UPLOAD_LIMIT } from './packages-hub.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
 
@@ -57,7 +58,7 @@ const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code
 let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
-let gwHub, router;
+let gwHub, router, packages;
 const AI_NAMES = { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, v.name])), gateway: 'Third-Party Gateway' };
 let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null, schemaHash = null, schemaFresh = false;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
@@ -87,7 +88,7 @@ async function boot() {
   const stage = async (name, fn) => { try { return await fn(); } catch (e) { e.bootStep = name; throw e; } };
   await stage('database', async () => {
     db = await openDb({ file: path.join(LOCAL, 'hub.db'), max: SERVERLESS ? 3 : 4 });
-    const all = [SCHEMA_TEXT, RADAR_SCHEMA, WORKSPACE_SCHEMA, SOCIAL_SCHEMA, ROUTER_SCHEMA].join(';');
+    const all = [SCHEMA_TEXT, RADAR_SCHEMA, WORKSPACE_SCHEMA, SOCIAL_SCHEMA, ROUTER_SCHEMA, PACKAGES_SCHEMA].join(';');
     schemaHash = crypto.createHash('sha256').update(all).digest('hex').slice(0, 16);
     let same = false; try { same = (await db.one("SELECT v FROM meta WHERE k='schema_hash'"))?.v === JSON.stringify(schemaHash); } catch { /* new database */ }
     if (!same) await migrate(db);
@@ -109,6 +110,8 @@ async function boot() {
   gwHub = makeGatewayHub({ db, enc, dec, may: (u) => router.mayGateway(u), testOrigin: !VERCEL && process.env.BX_GATEWAY_TEST_ORIGIN ? process.env.BX_GATEWAY_TEST_ORIGIN : null });
   if (!schemaFresh) for (const stmt of ROUTER_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   router = makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor, names: AI_NAMES, gwHub, isOwner: (u) => auth.isOwner(u), callProvider });
+  if (!schemaFresh) for (const stmt of PACKAGES_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  packages = makePackagesHub({ db, enc, dec, getProject: getP, agentInfo, pcSkills: async () => (await metaGet('pcSkills', null))?.skills || [], testBase: !VERCEL && process.env.BX_GITHUB_TEST_BASE ? process.env.BX_GITHUB_TEST_BASE : null, downloadMs: !VERCEL && Number(process.env.BX_GITHUB_TIMEOUT_MS) || 50000 });
   if (!schemaFresh) for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   // test-only YouTube endpoints (never on Vercel)
   social = makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, testBase: !VERCEL && process.env.BX_YT_TEST_BASE ? process.env.BX_YT_TEST_BASE : null });
@@ -185,6 +188,7 @@ async function keysView(u) {
   for (const k of own) out[k.provider] = { saved: true, last4: k.last4, model: k.model, shared: !!Number(k.shared), status: k.status ? JSON.parse(k.status) : null };
   for (const k of shared) if (!out[k.provider]) out[k.provider] = { saved: true, sharedByOwner: true, model: k.model };
   delete out.gateway; // the gateway has its own, permission-checked route
+  delete out['github-repo']; // the repository token belongs to the package installer (not the GitHub Models key)
   return out;
 }
 
@@ -193,7 +197,7 @@ const runs = new Map();
 // ---- skills selected for a project (at least one); the default is the three production skills
 export const DEFAULT_SKILLS = ['roblox-reels', 'roblox-in-this-town', 'captions'];
 const skillSelection = (list) => { const l = (Array.isArray(list) ? list : []).map((x) => STR(x, 60)).filter((x) => /^[\w.-]+$/.test(x)); return l.length ? [...new Set(l)].slice(0, 20) : DEFAULT_SKILLS; };
-async function knownSkills() { const s = await ws.skills(); return [...new Set([...s.server.filter((k) => k.available).map((k) => k.name), ...(s.pc || []).filter((k) => k.enabled !== false && k.valid !== false).map((k) => k.name)])]; }
+async function knownSkills(u = null, projectId = null) { const s = await ws.skills(); const mine = u ? Object.keys(await packages.skillsFor(u, projectId)) : []; return [...new Set([...mine, ...s.server.filter((k) => k.available).map((k) => k.name), ...(s.pc || []).filter((k) => k.enabled !== false && k.valid !== false).map((k) => k.name)])]; }
 async function prefsGet(u) { const r = await db.one('SELECT prefs FROM user_prefs WHERE user_id=$1', [u.id]); return r ? JSON.parse(r.prefs) : {}; }
 async function prefsSet(u, patch) { const cur = await prefsGet(u), next = { ...cur, ...patch }; await db.q('INSERT INTO user_prefs(user_id,prefs) VALUES($1,$2) ON CONFLICT (user_id) DO UPDATE SET prefs=excluded.prefs', [u.id, JSON.stringify(next)]); return next; }
 
@@ -231,12 +235,14 @@ async function startWriter(u, p, action, via) {
   const lib = await libSnapshot();
   const selected = skillSelection(p.data.skills);
   // every selected skill must be readable here; a skill installed only on the render PC is never silently skipped
-  const notHere = selected.filter((n) => !fs.existsSync(path.join(ROOT, '.claude', 'skills', n, 'SKILL.md')));
-  let pack = notHere.length ? null : instructionPack(selected, action === 'fit' ? 'fit' : 'story', 'openai');
+  const installed = await packages.skillsFor(u, p.id);
+  const extra = Object.fromEntries(selected.filter((n) => installed[n]).map((n) => [n, installed[n].files]));
+  const notHere = selected.filter((n) => !extra[n] && !fs.existsSync(path.join(ROOT, '.claude', 'skills', n, 'SKILL.md')));
+  let pack = notHere.length ? null : instructionPack(selected, action === 'fit' ? 'fit' : 'story', 'openai', extra);
   const stop = notHere.length ? `Selected skill${notHere.length > 1 ? 's' : ''} ${notHere.join(', ')} ${notHere.length > 1 ? 'are' : 'is'} installed on the render PC only, so the website cannot read ${notHere.length > 1 ? 'their' : 'its'} instructions to write the story. Write this story in the PC app's Video Maker, or remove ${notHere.length > 1 ? 'them' : 'it'} from Production Skills. Your project is unchanged.`
     : !pack.skills.length ? `None of the selected skills (${selected.join(', ')}) gives story-writing instructions (${pack.skipped.map((x) => `${x.name}: ${x.why}`).join('; ')}). Add a story skill such as roblox-in-this-town.` : null;
   if (stop) { p.data.writer = { state: 'failed', action, at: now(), finishedAt: now(), diagnostic: { kind: 'skills_missing', cause: 'A selected production skill cannot be used here', details: stop, possibleCauses: [], actions: ['Open Production Skills'] } }; runs.delete(p.id); return saveP(p); }
-  const systemFor = (id) => { pack = instructionPack(selected, action === 'fit' ? 'fit' : 'story', id); return `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`; };
+  const systemFor = (id) => { pack = instructionPack(selected, action === 'fit' ? 'fit' : 'story', id, extra); return `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`; };
   const work = (async () => {
     let result;
     try {
@@ -253,7 +259,7 @@ async function startWriter(u, p, action, via) {
     if (fresh.data.writer?.runId !== runId || fresh.data.writer?.state !== 'running') return; // cancelled (saved state) or superseded
     if (result.ok) {
       if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
-      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, used: pack.skills, files: pack.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts, at: now() }, storyMeta: { provider: `${result.label}, with skill files`, model: result.model, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: result.provider, switched: result.switched, requested: result.requested, finishedAt: now(), words: result.script.split(/\s+/).length } });
+      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, installed: Object.keys(extra).map((n) => ({ name: n, version: installed[n].version, packageId: installed[n].packageId })), used: pack.skills, files: pack.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts, at: now() }, storyMeta: { provider: `${result.label}, with skill files`, model: result.model, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: result.provider, switched: result.switched, requested: result.requested, finishedAt: now(), words: result.script.split(/\s+/).length } });
       if (['story_approved'].includes(fresh.status)) fresh.status = 'draft';
     } else fresh.data.writer = { state: 'failed', action, route: result.requested || wanted, finishedAt: now(), alternatives: result.alternatives, attempts: result.attempts, diagnostic: { kind: result.kind, cause: causeOf(result.kind) === 'Unknown error' ? 'The request could not be completed.' : causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
     await saveP(fresh).catch(() => {});
@@ -364,7 +370,7 @@ async function apiRoutes(req, res, url, u) {
       editor(); const b = await body(req); const pr = await getP(u, x[1], true);
       if ('skills' in b) {
         if (!Array.isArray(b.skills) || !b.skills.length) throw err(400, 'Select at least one skill.');
-        const known = await knownSkills(); const bad = b.skills.filter((x) => !known.includes(x));
+        const known = await knownSkills(u, pr.id); const bad = b.skills.filter((x) => !known.includes(x));
         if (bad.length) throw err(400, `Unknown skill: ${bad.join(', ')}`);
         pr.data.skills = skillSelection(b.skills);
       }
@@ -433,14 +439,35 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/characters' && m === 'POST') return send(res, 200, await ws.saveCharacter(u, await body(req)));
   if (p === '/api/worlds/duplicate' && m === 'POST') return send(res, 200, await ws.duplicateWorld(u, await body(req)));
   if ((x = p.match(/^\/api\/library-changes\/([\w-]{36})$/)) && m === 'DELETE') { await ws.dismiss(u, x[1]); return send(res, 200, { ok: true }); }
-  if (p === '/api/skills' && m === 'GET') return send(res, 200, { ...(await ws.skills()), selectable: await knownSkills(), defaults: DEFAULT_SKILLS, mine: skillSelection((await prefsGet(u)).defaultSkills) });
+  if (p === '/api/skills' && m === 'GET') {
+    const pid = url.searchParams.get('project'); if (pid) await getP(u, pid);
+    const mine = await packages.skillsFor(u, pid);
+    return send(res, 200, { ...(await ws.skills()), installed: Object.values(mine).map((k) => ({ name: k.name, title: k.name, description: k.description, version: k.version, destination: k.destination, packageId: k.packageId, available: true })), selectable: await knownSkills(u, pid), defaults: DEFAULT_SKILLS, mine: skillSelection((await prefsGet(u)).defaultSkills) });
+  }
+  // ---- imported skills and plugins (server/packages-hub.mjs checks who may do what)
+  if (p === '/api/packages' && m === 'GET') return send(res, 200, await packages.list(u));
+  if (p === '/api/packages/refs' && m === 'POST') { editor(); return send(res, 200, await packages.refs(u, (await body(req)).url)); }
+  if (p === '/api/packages/inspect' && m === 'POST') { editor(); return send(res, 200, await packages.inspect(u, (await body(req, UPLOAD_LIMIT * 1.5)).source)); }
+  if (p === '/api/packages/install' && m === 'POST') { editor(); const b = await body(req, UPLOAD_LIMIT * 1.5); const r = await packages.install(u, b); for (const k of r.results.filter((v) => v.ok)) await auth.log(u.id, 'package.install', `${k.name} -> ${b.destination}`, ipOf(req)); return send(res, 200, r); }
+  if (p === '/api/packages/github-token' && m === 'PUT') return send(res, 200, await packages.saveToken(u, (await body(req)).token));
+  if (p === '/api/packages/github-token' && m === 'DELETE') return send(res, 200, await packages.removeToken(u));
+  if ((x = p.match(/^\/api\/packages\/([\w-]{36})$/))) {
+    if (m === 'GET') return send(res, 200, await packages.details(u, x[1]));
+    if (m === 'DELETE') { const r = await packages.uninstall(u, x[1]); await auth.log(u.id, 'package.uninstall', x[1], ipOf(req)); return send(res, 200, r); }
+  }
+  if ((x = p.match(/^\/api\/packages\/([\w-]{36})\/(enable|disable|reinstall|check|update|rollback)$/)) && m === 'POST') {
+    const [, id, op] = x;
+    const r = op === 'enable' || op === 'disable' ? await packages.setEnabled(u, id, op === 'enable') : await packages[op](u, id);
+    await auth.log(u.id, `package.${op}`, id, ipOf(req));
+    return send(res, 200, r);
+  }
   if (p === '/api/prefs' && m === 'GET') return send(res, 200, await prefsGet(u));
   if (p === '/api/prefs' && m === 'PUT') {
     const b = await body(req), patch = {};
     if ('theme' in b) patch.theme = b.theme === 'light' ? 'light' : 'dark';
     if ('textProvider' in b) await router.savePrefs(u, { primary: b.textProvider });
     if ('zone' in b) { try { new Intl.DateTimeFormat('en', { timeZone: STR(b.zone, 60) }); patch.zone = STR(b.zone, 60); } catch { throw err(400, 'Unknown time zone.'); } }
-    if ('defaultSkills' in b) { if (!Array.isArray(b.defaultSkills) || !b.defaultSkills.length) throw err(400, 'Select at least one skill.'); const known = await knownSkills(); patch.defaultSkills = skillSelection(b.defaultSkills.filter((x) => known.includes(x))); if (!patch.defaultSkills.length) throw err(400, 'Select at least one installed skill.'); }
+    if ('defaultSkills' in b) { if (!Array.isArray(b.defaultSkills) || !b.defaultSkills.length) throw err(400, 'Select at least one skill.'); const known = await knownSkills(u); patch.defaultSkills = skillSelection(b.defaultSkills.filter((x) => known.includes(x))); if (!patch.defaultSkills.length) throw err(400, 'Select at least one installed skill.'); }
     return send(res, 200, await prefsSet(u, patch));
   }
   // ---- Schedule (a posting plan per member, in their time zone; posting itself arrives with Auto Post)
@@ -615,6 +642,8 @@ async function agentRoutes(req, res, url) {
   if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
   if (p === '/agent/tick') return send(res, 200, await social.tick());
   if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
+  if (p === '/agent/packages') return send(res, 200, await packages.agentNext());
+  if (p === '/agent/package-result') return send(res, 200, await packages.agentResult(b));
   if (p === '/agent/library-result') { await ws.agentResult(STR(b.id, 60), !!b.ok, b.error); return send(res, 200, { ok: true }); }
   if (p === '/agent/hello') { if (b.library) await metaSet('library', { characters: (b.library.characters || []).slice(0, 200), worlds: (b.library.worlds || []).slice(0, 50), at: now() }); return send(res, 200, { ok: true }); }
   if (p === '/agent/claim') {
@@ -625,7 +654,10 @@ async function agentRoutes(req, res, url) {
     if (!j) return send(res, 200, { job: null });
     const pr = await loadP(j.project_id);
     pr.status = j.kind === 'preview' ? 'rendering_preview' : 'rendering'; await saveP(pr);
-    return send(res, 200, { job: { id: j.id, kind: j.kind, projectId: pr.id, attempts: j.attempts }, project: { id: pr.id, ...pr.data }, library: await libSnapshot() });
+    const onPc = new Set(((await metaGet('pcSkills', null))?.skills || []).map((k) => k.name));
+    const webOnly = new Set((await db.q("SELECT meta FROM packages WHERE destination <> 'pc'")).flatMap((r) => JSON.parse(r.meta).skills || []));
+    const skills = (pr.data.skills || []).filter((n) => onPc.has(n) || !webOnly.has(n));
+    return send(res, 200, { job: { id: j.id, kind: j.kind, projectId: pr.id, attempts: j.attempts }, project: { id: pr.id, ...pr.data, skills: skills.length ? skills : DEFAULT_SKILLS }, library: await libSnapshot() });
   }
   const j = b.jobId ? await db.one('SELECT * FROM jobs WHERE id=$1', [STR(b.jobId, 60)]) : null;
   if (!j) return send(res, 404, { error: 'no such job' });

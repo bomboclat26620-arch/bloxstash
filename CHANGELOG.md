@@ -3,6 +3,18 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.12.0 - 2026-12-11
+- Skills page: "Add GitHub Repo / Skill / Plugin". Install from a GitHub link (branch, tag, commit, folder; private repos
+  with your own token) or from a ZIP or folder on your computer. Inspect first, tick what you want, then install.
+- Destinations: My account, one project, the whole website (owner/admin), or the render PC (owner; it waits while the
+  PC is offline and shows Ready only after the PC installed it).
+- Installed skills are really used by the website story writer and appear in the Video Maker skill selector.
+- Manage: open, enable, disable, check for updates, update (the old version is kept if the new one is bad), roll back,
+  reinstall, uninstall. The three required skills cannot be replaced.
+- Plugins = Claude Code plugins; their skills are installed. Commands, agents, hooks, MCP servers and other code are
+  listed as not loaded: BloxStash never runs imported code. Dependencies are listed, not installed.
+- Limits: uploads 3 MB; GitHub downloads 40 MB and must finish within the 60-second web request.
+
 ## v1.11.0 - 2026-12-10
 - Story-based environments: each new video reads its approved story and picks its world (one floating block, school,
   house, town or city). Several places in one story get one environment each and a return home reuses the first one.

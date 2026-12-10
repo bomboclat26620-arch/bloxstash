@@ -10,6 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { ROOT, readJSON, writeJSON, now, httpErr, str } from './projects.js';
+import { unpackBundle, safePath, NAME_RE } from './package-core.js';
 
 const SKILLS = path.join(ROOT, '.claude', 'skills');
 const DISABLED = path.join(ROOT, '.claude', 'skills-disabled');
@@ -212,13 +213,14 @@ export async function installFrom(repoInput, branch, picks = [], choices = {}) {
 }
 export async function updateSkill(name) {
   const s = reg().skills[name];
+  if (s?.packageId) throw httpErr(409, `${name} was installed from the website: update it on the website's Skills page.`);
   if (!s?.source) throw httpErr(409, `${name} was not installed from a GitHub repository by the skill hub, so it has no source to update from.`);
   return installFrom(s.source.repo, s.source.branch || '', [s.source.path], {});
 }
 export async function checkUpdates() {
   const R = reg(), out = [];
   const byRepo = {};
-  for (const s of Object.values(R.skills)) if (s.source) (byRepo[`${s.source.repo}@${s.source.branch}`] ||= []).push(s);
+  for (const s of Object.values(R.skills)) if (s.source && !s.packageId) (byRepo[`${s.source.repo}@${s.source.branch}`] ||= []).push(s);
   for (const [k, list0] of Object.entries(byRepo)) {
     const [repo, branch] = k.split('@');
     const r = await git(null, ['ls-remote', `https://github.com/${repo}.git`, branch && branch !== 'HEAD' ? `refs/heads/${branch}` : 'HEAD']);
@@ -262,4 +264,68 @@ export function list() {
   }
   out.sort((a, b) => (b.mandatory - a.mandatory) || a.name.localeCompare(b.name));
   return { skills: out, count: { installed: out.length, enabled: out.filter((s) => s.enabled).length, discoverable: out.filter((s) => s.discoverable).length, invalid: out.filter((s) => !s.valid).length }, folder: '.claude/skills' };
+}
+
+// ------------------------------------------------------------------ packages sent from the website
+const STAGING = path.join(ROOT, '.claude', 'skills-staging');
+const folderOf = (name) => [path.join(SKILLS, name), path.join(DISABLED, name)].find((d) => fs.existsSync(d)) || null;
+/**
+ * One request from the website for one package: install (also update and reinstall), enable, disable or uninstall.
+ * An install is written to a staging folder and validated first; the old version is moved aside only when every new
+ * skill is valid, and is put back if anything fails. Nothing from a package is ever run.
+ */
+export function applyPackage({ op, id, bundle, source, enabled = true }) {
+  if (!/^[\w-]{36}$/.test(String(id || ''))) throw httpErr(400, 'bad package id');
+  const R = reg(), mine = Object.values(R.skills).filter((s) => s.packageId === id).map((s) => s.name);
+  if (op === 'enable' || op === 'disable') {
+    for (const name of mine) if (fs.existsSync(path.join(op === 'disable' ? SKILLS : DISABLED, name))) setDisabled(name, op === 'disable');
+    return { ok: true, skills: mine };
+  }
+  if (op === 'uninstall') {
+    for (const name of mine) if (folderOf(name)) uninstall(name);
+    return { ok: true, skills: mine };
+  }
+  if (op !== 'install') throw httpErr(400, 'unknown package request');
+  const { skills } = unpackBundle(bundle);
+  const staging = path.join(STAGING, id);
+  fs.rmSync(staging, { recursive: true, force: true });
+  try {
+    for (const s of skills) {
+      if (!NAME_RE.test(s.name) || MANDATORY.includes(s.name)) throw httpErr(409, `"${s.name}" cannot be installed (required or invalid name).`);
+      if (folderOf(s.name) && R.skills[s.name]?.packageId !== id) throw httpErr(409, `This PC already has a skill called "${s.name}". It was not replaced.`);
+      for (const [rel, data] of Object.entries(s.files)) {
+        const f = path.join(staging, s.name, safePath(rel));
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, Buffer.from(data, 'base64'));
+      }
+      const v = validateDir(path.join(staging, s.name));
+      if (!v.ok || v.fm.name !== s.name) throw httpErr(400, `${s.name} is not a valid skill: ${v.problems.join('; ') || 'name does not match'}`);
+    }
+    const moved = [], placed = [];
+    try {
+      for (const name of [...new Set([...mine, ...skills.map((s) => s.name)])]) {
+        const old = folderOf(name);
+        if (!old) continue;
+        fs.mkdirSync(BACKUP, { recursive: true });
+        const to = path.join(BACKUP, `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}-package`);
+        fs.renameSync(old, to); moved.push([to, old]);
+      }
+      for (const s of skills) {
+        const dst = path.join(enabled ? SKILLS : DISABLED, s.name);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.renameSync(path.join(staging, s.name), dst); placed.push(dst);
+      }
+    } catch (e) {
+      for (const d of placed) fs.rmSync(d, { recursive: true, force: true });
+      for (const [from, to] of moved) fs.renameSync(from, to);
+      throw e;
+    }
+    for (const name of mine) delete R.skills[name];
+    for (const s of skills) {
+      R.skills[s.name] = { name: s.name, originalName: s.name, packageId: id, installedAt: now(), updatedAt: now(), hash: enabled ? hashDir(path.join(SKILLS, s.name)) : null,
+        source: { repo: source?.repo || source?.file || 'uploaded', commit: source?.commit || null, url: source?.url || null, branch: source?.ref || '', path: source?.sub || '.' } };
+    }
+    saveReg(R);
+    return { ok: true, skills: skills.map((s) => s.name) };
+  } finally { fs.rmSync(staging, { recursive: true, force: true }); }
 }

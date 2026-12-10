@@ -358,3 +358,10 @@ details.getkey { margin-top: 8px; } details.getkey summary { cursor: pointer; fo
 .gw-card { display: grid; gap: 8px; }
 .gw-card .gw-hdr input:not([type=checkbox]) { flex: 1; min-width: 0; }
 .gw-card .row input[type=checkbox] { width: auto; }
+
+/* imported skills and plugins dialog */
+.pk-dlg { width: min(720px, 94vw); max-height: 90vh; overflow: auto; background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+.pk-dlg::backdrop { background: rgba(0, 0, 0, 0.65); }
+.pk-dlg .seg { margin: 10px 0; }
+.pk-dlg .skill-card { margin: 6px 0; }
+.pk-md { white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; font-size: 11.5px; background: var(--item); border-radius: 10px; padding: 10px; }
