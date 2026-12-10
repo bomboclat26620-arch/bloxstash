@@ -37,6 +37,7 @@ export const connectAIPage = () => '<div id="caRoot" class="rx"><div class="card
 export function unmountConnect() { A = null; }
 
 export async function mountConnect(root, ui) {
+  if (!root.dataset.rtWired) { root.dataset.rtWired = '1'; root.addEventListener('change', (e) => { if (A && e.target.dataset.r) saveRouter(); }); }
   A = { root, ui, busy: {}, models: {}, results: {}, gen: null };
   root.addEventListener('click', onClick);
   await migrateBrowserKeys();
@@ -53,7 +54,7 @@ async function migrateBrowserKeys() {
   if (moved.length) A.ui.toast(`Moved ${moved.join(', ')} key(s) from browser storage to the worker (encrypted) and removed them from the browser`);
 }
 async function load() {
-  try { [A.data, A.status, A.gw] = await Promise.all([api('/api/ai/providers'), api('/api/ai/status'), api('/api/ai/gateway').catch(() => null)]); } catch (e) {
+  try { [A.data, A.status, A.gw, A.rt] = await Promise.all([api('/api/ai/providers'), api('/api/ai/status'), api('/api/ai/gateway').catch(() => null), api('/api/ai/router')]); } catch (e) {
     if (!A) return;
     A.root.innerHTML = `<div class="card error-card"><h2>AI settings unavailable</h2><p>${esc(e.message)}</p><p class="fine">AI keys are kept by the BloxStash video worker. The app starts it automatically; open Auto Post for its status and the Start / Restart buttons.</p></div>`;
     return;
@@ -71,6 +72,7 @@ function draw() {
     <table class="rx-table">${[['Skill Pack', S.skillPack], ['AI Provider', S.aiProvider], ['Story Generator', S.storyGenerator], ['Character Generator', S.characterGenerator], ['3D Renderer', S.renderer], ['Caption Engine', S.captions], ['Video Worker', S.worker]].map(([l, x]) => `<tr><td><b>${l}</b></td><td>${ok(x.ok)}</td><td class="fine">${esc(x.detail)}</td></tr>`).join('')}</table>
     <p class="fine">BloxStash writes stories with the provider you connect here: the worker gives it the installed roblox-in-this-town and roblox-reels skill files as rules. Claude Code is not needed (${esc(S.claudeCode.detail)}). Keys are stored encrypted by the local worker (AES-256-GCM, key from ${esc(encryption)}) and never sent back to the browser, logs or error messages.</p></div>
   <div class="row wrap ca-saveall"><button class="btn" data-a="saveall">Save all keys</button><span class="fine">Saves every key you typed below in one go. Keys are kept encrypted on this PC's worker under your account, so signing out and in again never deletes them.</span></div>
+  ${routerCard()}
   <div class="provider-grid">${Object.entries(INFO).map(([id, p]) => card(id, p, providers[id])).join('')}${gatewayCard()}</div>
   <div class="card"><h3>Test Generation</h3>
     <p class="fine">Sends your prompt to the provider and shows its real answer, time, model and tokens. One small request (at most 700 output tokens).</p>
@@ -82,11 +84,36 @@ function draw() {
       : `<div class="callout bad"><b>Generation failed</b> · ${esc(g.provider)} · ${esc(KIND[g.kind] || g.kind)}${g.status ? ` · HTTP ${g.status}` : ''}<p>${esc(g.error)}</p><p class="fine">${esc(FIX[g.kind] || '')}</p></div>`) : ''}
   </div>`;
 }
+// Automatic provider switching: what the app may do when a provider has no quota, rejects its key or is offline
+function routerCard() {
+  const rt = A.rt;
+  if (!rt) return '';
+  const pr = rt.prefs, ids = [...new Set([...pr.order, ...Object.keys(rt.providers)])].filter((id) => rt.providers[id]);
+  const cls = (s) => (s === 'Connected' ? 'ok' : s === 'Not Connected' || s === 'Saved, not tested' ? '' : 'bad');
+  return `<div class="card" id="rtCard"><h3>Automatic AI provider switching <span class="badge ${pr.auto ? 'ok' : ''}">${pr.auto ? 'ON' : 'OFF'}</span></h3>
+    <label class="row wrap"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''}> Switch automatically when a provider has no quota, rejects its key or is offline</label>
+    <label class="field"><span>Primary provider</span><select data-r="primary"><option value="">First connected one</option>${ids.filter((id) => rt.providers[id].configured).map((id) => `<option value="${id}" ${pr.primary === id ? 'selected' : ''}>${esc(rt.providers[id].name)}</option>`).join('')}</select></label>
+    <table class="rx-table"><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>May be used as fallback</th><th>Free for me</th></tr>
+    ${ids.map((id, i) => { const v = rt.providers[id]; return `<tr data-p="${id}"><td><button class="btn tiny ghost" data-a="rt-up" ${i ? '' : 'disabled'} aria-label="Move up">↑</button> <button class="btn tiny ghost" data-a="rt-down" ${i < ids.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button></td><td>${esc(v.name)}</td><td><span class="badge ${cls(v.status)}">${esc(v.status)}</span>${v.detail && v.status !== 'Connected' ? `<br><small class="fine">${esc(v.detail.slice(0, 120))}</small>` : ''}</td>
+      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="fallback" ${pr.fallback.includes(id) ? 'checked' : ''}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table>
+    <label class="row wrap"><input type="checkbox" data-r="confirmPaid" ${pr.confirmPaid ? 'checked' : ''}> Ask me before switching to a provider that may charge money (only ones marked "Free for me" are used without asking)</label>
+    <div class="field-pair"><label class="field"><span>Max output tokens per request (0 = default)</span><input type="number" min="0" data-r="maxTokens" value="${pr.maxTokens}"></label><label class="field"><span>Max reported tokens a month (0 = no limit)</span><input type="number" min="0" data-r="monthlyTokens" value="${pr.monthlyTokens}"></label></div>
+    <p class="fine">${esc(rt.quota)} Daily request limits are set on each provider card. A request that times out or is cut off is never sent again by itself, because the provider may already have charged for it.</p></div>`;
+}
+async function saveRouter() {
+  const box = A.root.querySelector('#rtCard'), rows = [...box.querySelectorAll('tr[data-p]')], on = (k) => rows.filter((x) => x.querySelector(`[data-r="${k}"]`).checked).map((x) => x.dataset.p);
+  const v = (k) => box.querySelector(`[data-r="${k}"]`);
+  const body = { auto: v('auto').checked, confirmPaid: v('confirmPaid').checked, order: rows.map((x) => x.dataset.p), disabled: rows.filter((x) => !x.querySelector('[data-r="use"]').checked).map((x) => x.dataset.p), fallback: on('fallback'), free: on('free'), maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
+  if ((v('primary').value || null) !== A.rt.prefs.primary) body.primary = v('primary').value || null;
+  try { await api('/api/ai/router', { method: 'PUT', body }); A.ui.toast('AI switching settings saved'); } catch (e) { A.ui.toast(e.message); }
+  await load();
+}
 // Third-party inference gateway: its own URL, protocol, authentication scheme, model, custom headers and a real test.
 // The key and secret header values are never shown again: only "saved" and the last 4 characters.
 const GW_BLOCK = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'cookie', 'authorization']);
 function gatewayCard() {
   const g = A.gw;
+  if (!g && A.data.text && !A.data.text.gateway) return ''; // not the owner: nothing about the gateway is shown
   if (!g) return '<div class="card"><h3>Third-party inference gateway</h3><p class="fine">Gateway settings could not be read from the worker. Check that the app is running, then reload.</p></div>';
   const st = g.status?.state; const GWK = { auth: 'Authentication Failed', forbidden: 'Authentication Failed', unreachable: 'Gateway Unreachable', timeout: 'Gateway Unreachable' };
   const badge = A.busyGw ? '<span class="badge warn">Connecting…</span>' : st === 'connected' && g.saved ? '<span class="badge ok">Connected</span>' : st === 'failed' && g.saved ? '<span class="badge bad">' + esc(GWK[g.status.kind] || KIND[g.status.kind] || 'Failed') + '</span>' : '<span class="badge warn">Not Connected' + (g.saved ? ' (not tested)' : '') + '</span>';
@@ -162,6 +189,11 @@ async function onClick(e) {
   const id = b.dataset.id;
   const val = (sel) => A.root.querySelector(sel)?.value?.trim() || '';
   try {
+    if (b.dataset.a === 'rt-up' || b.dataset.a === 'rt-down') {
+      const tr = b.closest('tr'), up = b.dataset.a === 'rt-up';
+      if (up) tr.previousElementSibling.before(tr); else tr.nextElementSibling.after(tr);
+      return await saveRouter();
+    }
     if (b.dataset.a === 'saveall') {
       // every card with a newly typed key, plus the settings of providers already saved
       let n = 0; const errs = [];

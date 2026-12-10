@@ -22,6 +22,7 @@ import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRout
 import { setSecret, deleteSecret, publicProviders, updateMeta, useEnvReader } from './secrets.js';
 import { GET_KEY } from './data-apis.js';
 import { checkPython, repairPython, installMissing, testVoice, pythonLog } from './python.js';
+import { generate as routedGenerate, routerView, saveRouterPrefs, clearHealth } from './ai-router.js';
 import { gatewayConfig, saveGateway, testGateway, listGatewayModels, deleteGatewayKey, removeGateway } from './gateway.js';
 import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
@@ -154,7 +155,7 @@ route('POST', /^\/api\/engine\/python\/test-voice$/, async (req) => { pyAdmin(re
 route('GET', /^\/api\/engine\/python\/logs$/, (req) => { pyAdmin(req); return { log: pythonLog() }; });
 route('GET', /^\/api\/engine\/settings$/, async () => ({ settings: engineSettings(), skills: verifyRequiredSkills(), claude: claudeCli() }));
 route('PUT', /^\/api\/engine\/settings$/, async (req) => engineSettings() && saveEngineSettings(await json(req)));
-route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook', 'dialogue', 'scenes'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });
+route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); if (b.via === 'gateway' && req.user && req.user.role !== 'owner') throw httpErr(403, 'You do not have access to that provider.'); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook', 'dialogue', 'scenes'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });
 route('GET', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => storyStatus(m[1]) || { state: 'none' });
 // cancel = stop the running request only; nothing in the project is removed
 // Delete = move the whole project folder to video-engine/trash (recoverable by moving it back); its Download Center
@@ -191,18 +192,28 @@ route('POST', /^\/api\/video-projects\/([\w-]+)\/versions\/(\d+)\/restore$/, asy
 // short JSON generation (Auto Post captions) with the first saved Connect AI text provider; key stays here
 route('POST', /^\/api\/ai\/generate$/, async (req) => {
   const b = await json(req);
-  const ns = req.user?.id || null;
-  const prov = publicProviders(ns).providers;
-  // the provider chosen as default first: a request never goes to another one while it is set
-  const id = Object.keys(TEXT_PROVIDERS).find((x) => prov[x]?.saved && prov[x]?.isDefault) || Object.keys(TEXT_PROVIDERS).find((x) => prov[x]?.saved && prov[x]?.status?.state === 'connected') || Object.keys(TEXT_PROVIDERS).find((x) => prov[x]?.saved);
-  if (!id) throw httpErr(409, 'No Connect AI text provider is saved. Add OpenAI, Groq or Gemini in Connect AI.');
   try {
-    const text = await chat(id, { system: str(b.system, 2000) + ' Reply with JSON only.', user: str(b.user, 12000), model: prov[id].model || undefined, timeoutMs: 60000, ns });
-    return { provider: TEXT_PROVIDERS[id].name, json: JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) };
-  } catch (e) { throw httpErr(502, `${TEXT_PROVIDERS[id].name}: ${e.message}`); }
+    const r = await routedGenerate({ system: str(b.system, 2000) + ' Reply with JSON only.', user: str(b.user, 12000), task: 'text', timeoutMs: 60000, ns: req.user?.id || null });
+    return { provider: TEXT_PROVIDERS[r.provider].name, switched: r.switched, json: JSON.parse(r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1)) };
+  } catch (e) { throw httpErr(e.kind === 'not_configured' ? 409 : 502, e.kind === 'not_configured' ? 'No Connect AI text provider is saved. Add one in Connect AI.' : `AI: ${e.message}`.slice(0, 300)); }
 });
-route('GET', /^\/api\/ai\/providers$/, async (req) => ({ ...publicProviders(req.user?.id || null), text: TEXT_PROVIDERS, getKey: GET_KEY, routes: await writerRoutes(req.user?.id || null), canShare: !req.user || req.user.role === 'owner' }));
+// the gateway is the owner's: other accounts cannot see it, set it or send anything through it
+const mayGateway = (req) => !req.user || req.user.role === 'owner';
+const gwOnly = (req) => { if (!mayGateway(req)) throw httpErr(403, 'You do not have access to this.'); return req.user?.id || null; };
+const withoutGateway = (req, o) => (mayGateway(req) ? o : Object.fromEntries(Object.entries(o).filter(([k]) => k !== 'gateway')));
+// automatic provider switching: settings, real provider status, recent requests
+route('GET', /^\/api\/ai\/router$/, (req) => { const v = routerView(req.user?.id || null); return { ...v, providers: withoutGateway(req, v.providers) }; });
+route('PUT', /^\/api\/ai\/router$/, async (req) => {
+  const b = await json(req);
+  if (req.user?.role === 'viewer') throw httpErr(403, 'Viewers cannot change AI settings.');
+  if (!mayGateway(req) && [b.primary, ...(b.order || []), ...(b.fallback || [])].includes('gateway')) throw httpErr(403, 'You do not have access to that provider.');
+  const v = saveRouterPrefs(b, req.user?.id || null);
+  return { ...v, providers: withoutGateway(req, v.providers) };
+});
+const hideGateway = (req, o) => (mayGateway(req) ? o : { ...o, providers: withoutGateway(req, o.providers), text: withoutGateway(req, o.text), routes: o.routes && { ...o.routes, providers: o.routes.providers.filter((x) => x.id !== 'gateway') } });
+route('GET', /^\/api\/ai\/providers$/, async (req) => hideGateway(req, { ...publicProviders(req.user?.id || null), text: TEXT_PROVIDERS, getKey: GET_KEY, routes: await writerRoutes(req.user?.id || null), canShare: !req.user || req.user.role === 'owner' }));
 route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
+  if (m[1] === 'gateway') gwOnly(req);
   if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider');
   const b = await json(req);
   const meta = {};
@@ -217,22 +228,23 @@ route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
   if ('shared' in b) { if (req.user && req.user.role !== 'owner') throw httpErr(403, 'Only the owner can share a provider.'); meta.shared = !!b.shared; }
   if ('dailyLimit' in b) { const n = Math.round(Number(b.dailyLimit)); if (!Number.isFinite(n) || n < 0 || n > 100000) throw httpErr(400, 'Daily limit must be 0 (no limit) to 100000.'); meta.dailyLimit = n; }
   if (b.isDefault === true) { if (!TEXT_PROVIDERS[m[1]]) throw httpErr(400, 'Only a text provider can be the default.'); for (const id of Object.keys(TEXT_PROVIDERS)) if (id !== m[1] && publicProviders(ns).providers[id]?.isDefault) updateMeta(id, { isDefault: false }, ns); meta.isDefault = true; }
-  if (b.key) setSecret(m[1], str(b.key, 400), meta, ns);
+  if (b.key) { setSecret(m[1], str(b.key, 400), meta, ns); clearHealth(m[1], ns); }
   else if (Object.keys(meta).length) { if (!publicProviders(ns).providers[m[1]]?.saved) throw httpErr(409, 'Save a key for this provider first.'); updateMeta(m[1], { ...meta, ...(('base' in b || b.model) ? { status: { state: 'untested', at: now() } } : {}) }, ns); }
   return publicProviders(ns);
 });
-route('DELETE', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => { deleteSecret(m[1], req.user?.id || null); return publicProviders(req.user?.id || null); });
+route('DELETE', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => { deleteSecret(m[1], req.user?.id || null); clearHealth(m[1], req.user?.id || null); return publicProviders(req.user?.id || null); });
 // Third-party inference gateway: settings (no secret is ever returned), save, delete, the real test, its models
-route('GET', /^\/api\/ai\/gateway$/, (req) => gatewayConfig(req.user?.id || null));
-route('PUT', /^\/api\/ai\/gateway$/, async (req) => saveGateway(await json(req), req.user?.id || null));
-route('DELETE', /^\/api\/ai\/gateway$/, (req) => removeGateway(req.user?.id || null));
-route('DELETE', /^\/api\/ai\/gateway\/key$/, (req) => deleteGatewayKey(req.user?.id || null));
-route('POST', /^\/api\/ai\/gateway\/test$/, async (req) => testGateway(req.user?.id || null, (await json(req)).model || null));
-route('GET', /^\/api\/ai\/gateway\/models$/, async (req) => ({ models: await listGatewayModels(req.user?.id || null) }));
-route('POST', /^\/api\/ai\/providers\/([\w-]+)\/test$/, async (req, m) => { if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider'); const b = await json(req); const t0 = Date.now(); const r = await testProvider(m[1], b.model ? str(b.model, 80) : undefined, req.user?.id || null); return { ...r, ms: Date.now() - t0 }; });
+route('GET', /^\/api\/ai\/gateway$/, (req) => gatewayConfig(gwOnly(req)));
+route('PUT', /^\/api\/ai\/gateway$/, async (req) => { const ns = gwOnly(req); return saveGateway(await json(req), ns); });
+route('DELETE', /^\/api\/ai\/gateway$/, (req) => removeGateway(gwOnly(req)));
+route('DELETE', /^\/api\/ai\/gateway\/key$/, (req) => deleteGatewayKey(gwOnly(req)));
+route('POST', /^\/api\/ai\/gateway\/test$/, async (req) => { const ns = gwOnly(req); const r = await testGateway(ns, (await json(req)).model || null); if (r.state === 'connected') clearHealth('gateway', ns); return r; });
+route('GET', /^\/api\/ai\/gateway\/models$/, async (req) => ({ models: await listGatewayModels(gwOnly(req)) }));
+route('POST', /^\/api\/ai\/providers\/([\w-]+)\/test$/, async (req, m) => { if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider'); if (m[1] === 'gateway') gwOnly(req); clearHealth(m[1], req.user?.id || null); const b = await json(req); const t0 = Date.now(); const r = await testProvider(m[1], b.model ? str(b.model, 80) : undefined, req.user?.id || null); return { ...r, ms: Date.now() - t0 }; });
 // model discovery from the provider's own API (with the saved key)
 route('GET', /^\/api\/ai\/providers\/([\w-]+)\/models$/, async (req, m) => {
   if (!TEXT_PROVIDERS[m[1]]) throw httpErr(404, 'not a text provider');
+  if (m[1] === 'gateway') gwOnly(req);
   try { return { provider: m[1], models: await listModels(m[1], req.user?.id || null), at: now() }; }
   catch (e) { throw httpErr(e.status === 401 ? 401 : 502, e.message); }
 });
@@ -241,6 +253,7 @@ route('POST', /^\/api\/ai\/test-generation$/, async (req) => {
   const b = await json(req), ns = req.user?.id || null;
   const id = str(b.provider, 20);
   if (!TEXT_PROVIDERS[id]) throw httpErr(400, 'Choose a text provider.');
+  if (id === 'gateway') gwOnly(req);
   const prompt = str(b.prompt, 2000).trim();
   if (!prompt) throw httpErr(400, 'Type a prompt.');
   const model = b.model ? str(b.model, 80) : publicProviders(ns).providers[id]?.model || undefined;
@@ -254,7 +267,7 @@ route('GET', /^\/api\/ai\/status$/, async (req) => {
   const ns = req.user?.id || null, prov = publicProviders(ns).providers;
   let skills; try { skills = verifyRequiredSkills(); } catch (e) { skills = { ok: false, skills: [], error: e.message }; }
   const eng = engineStatus(false).items, it = (k) => eng.find((x) => x.key === k) || {};
-  const text = Object.keys(TEXT_PROVIDERS).map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, state: prov[id]?.status?.state || (prov[id]?.saved ? 'untested' : 'none'), isDefault: !!prov[id]?.isDefault }));
+  const text = Object.keys(TEXT_PROVIDERS).filter((id) => id !== 'gateway' || !req.user || req.user.role === 'owner').map((id) => ({ id, name: TEXT_PROVIDERS[id].name, saved: !!prov[id]?.saved, state: prov[id]?.status?.state || (prov[id]?.saved ? 'untested' : 'none'), isDefault: !!prov[id]?.isDefault }));
   const ready = text.filter((x) => x.saved && x.state === 'connected');
   const routes = await writerRoutes(ns);
   return {

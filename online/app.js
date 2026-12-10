@@ -234,11 +234,12 @@ async function projectPage(id) {
         ${p.durationCheck ? `<p class="fine" style="margin-top:8px">Measured length: ${esc(p.durationCheck.seconds)} s (${p.durationCheck.state === 'pass' ? 'PASS' : 'outside 50-60 s'})</p>` : ''}</div>` : ''}
       <div class="card"><div class="story-head"><h3>Story</h3><span class="badge" id="sv">${unsaved ? 'Unsaved changes' : 'Saved'}</span></div>
         ${w.state === 'running' ? `<div class="callout">AI is writing (${esc(w.route)})… your current script stays until a valid new version arrives. <button class="ghost small" data-a="cancel-write">Cancel</button></div>` : ''}
-        ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span><div class="row"><button class="small" data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button>${w.diagnostic?.kind === 'skills_missing' ? '<button class="ghost small" data-tab="skills">Open Production Skills</button>' : '<a class="btn ghost small" href="#/ai">Connect AI</a>'}</div></div>` : ''}
+        ${['failed', 'interrupted'].includes(w.state) ? `<div class="callout bad"><b>Story generation failed.</b> ${esc(w.diagnostic?.cause || 'The writer stopped.')}<br><span class="fine">${esc(w.diagnostic?.details || '')}</span><br><span class="fine">Your idea, settings and script are unchanged.</span>${w.attempts?.length ? `<br><span class="fine">Tried: ${w.attempts.map((x) => `${esc(x.name)} (${esc(x.kind.replace(/_/g, ' '))}${x.skipped ? ', skipped' : ''})`).join(' → ')}</span>` : ''}${w.alternatives?.length ? `<p><b>AI provider unavailable.</b> Choose another available provider:</p><div class="row">${w.alternatives.map((x) => `<button class="small" data-a="write" data-v="${esc(w.action || 'generate')}" data-via="${x.id}">Switch to ${esc(x.name)} (${esc(x.status)}${x.needsOk ? ', may charge' : ''})</button>`).join('')}</div>` : ''}<div class="row"><button class="small" data-a="write" data-v="${esc(w.action || 'generate')}">Retry</button>${w.diagnostic?.kind === 'skills_missing' ? '<button class="ghost small" data-tab="skills">Open Production Skills</button>' : '<a class="btn ghost small" href="#/ai">Connect AI</a>'}</div></div>` : ''}
+        ${w.state === 'done' && w.switched ? '<div class="callout">Switched provider automatically: the first one could not be used.</div>' : ''}
         ${w.state === 'done' ? `<div class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words)${p.skillsUsed?.used ? `, written with ${esc(p.skillsUsed.used.join(', '))}` : ''}. The previous one is under Versions.</div>` : ''}
         <textarea id="script" ${ed ? '' : 'readonly'} placeholder="${ed ? 'Write the narration here, one line per sentence, or press Write with AI.' : ''}">${esc(unsaved ?? p.script ?? '')}</textarea>
         <p class="fine" id="wc" style="margin-top:6px"></p>
-        ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="write" data-v="dialogue" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Generate dialogue</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button><label class="row" style="margin:0"><span class="fine">AI</span><select id="via" style="width:auto"><option value="auto">my default provider</option>${[['openai', 'OpenAI'], ['groq', 'Groq'], ['gemini', 'Google Gemini'], ['anthropic', 'Anthropic API'], ['gateway', 'Third-party gateway']].map(([k, l]) => `<option value="${k}" ${localStorage.getItem('bx.via') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
+        ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="write" data-v="dialogue" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Generate dialogue</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button><label class="row" style="margin:0"><span class="fine">AI</span><select id="via" style="width:auto"><option value="auto">my default (with switching rules)</option></select></label></div>` : ''}
         ${(p.scriptVersions || []).length ? `<details><summary>Versions (${p.scriptVersions.length})</summary>${p.scriptVersions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="version"><div class="row"><b>v${v.n || i + 1}</b><span class="fine">${new Date(v.at).toLocaleString()} · ${esc(v.source || '')}</span><span class="spacer"></span>${ed ? `<button class="ghost small" data-a="restore" data-i="${i}">Restore</button>` : ''}</div><pre class="v">${esc(v.script)}</pre></div>`).join('')}</details>` : ''}
       </div></section>
       <section class="vm-tab" data-panel="skills" ${vmTab === 'skills' ? '' : 'hidden'}><div class="card skills-box" id="skillsbox"><span class="fine">Loading the installed skills…</span></div></section>
@@ -276,6 +277,8 @@ async function projectPage(id) {
   // tabs: every panel stays in the page (typing and autosave keep working), only the chosen one is shown
   app.querySelectorAll('[data-tab]').forEach((t) => t.addEventListener('click', () => { const k = t.dataset.tab; localStorage.setItem('bx.vmTab', k); app.querySelectorAll('.vm-tab').forEach((s) => { s.hidden = s.dataset.panel !== k; }); app.querySelectorAll('.vm-tabs [data-tab]').forEach((x) => { x.classList.toggle('on', x.dataset.tab === k); x.setAttribute('aria-selected', x.dataset.tab === k); }); }));
   wireProjectsPanel(list, p.id);
+  // the picker lists only providers this member has; after a failure, offer the others by name
+  if (ed) api('/api/router').then((rt) => { const sel = $('#via'); if (!sel) return; for (const [pid, v] of Object.entries(rt.providers)) if (v.configured && !v.disabledByOwner) sel.add(new Option(`${v.name} · ${v.status}`, pid, false, localStorage.getItem('bx.via') === pid)); }).catch(() => {});
   if (p.files['production-record.json']) fetch(p.files['production-record.json'].url).then((r) => r.json()).then((r) => { const box = $('#recbox'); if (!box) return;
     box.innerHTML = `<p class="fine">From the render PC (${esc(new Date(r.updatedAt || Date.now()).toLocaleString())}): engine <b>${esc(r.engine)}</b> · renderer ${esc(r.renderEngine || r.renderer)} · template ${esc(r.templateUsed || r.template || '')}</p><table class="mini"><tr><th>Skill</th><th>Selected</th><th>Loaded</th><th>Used for</th><th>Version</th></tr>${(r.skills || []).map((s) => `<tr><td>${esc(s.name)}${s.engine ? ' (renderer)' : ''}</td><td>${s.selected ? 'yes' : 'no'}</td><td>${s.loaded ? 'yes' : 'no'}</td><td>${esc((s.uses || []).map((u) => u.what).join(', ') || '—')}</td><td>${esc(String(r.skillVersions?.[s.name] || s.version || '').slice(0, 12))}</td></tr>`).join('')}</table>
       <p class="fine">Scripts run: ${esc([...new Set((r.scriptsExecuted || []).map((x) => String(x.script || x).split(/[\\/]/).pop()))].join(', ') || 'none recorded')}</p>`; }).catch(() => { const box = $('#recbox'); if (box) box.innerHTML = '<p class="fine">The record could not be loaded.</p>'; });
@@ -331,7 +334,7 @@ async function projectPage(id) {
     try {
       if (a === 'delete') { if (!confirm('Delete this project and its videos? This cannot be undone.')) return; await api(`/api/projects/${id}`, 'DELETE'); location.hash = '#/videos'; return; }
       if (a === 'restore') { if (!confirm('Restore this version? The current script is kept as a version.')) return; await api(`/api/projects/${id}/versions/${b.dataset.i}/restore`, 'POST'); }
-      else if (a === 'write') { const via = $('#via')?.value || 'auto'; localStorage.setItem('bx.via', via); await api(`/api/projects/${id}/write`, 'POST', { action: b.dataset.v, via }); }
+      else if (a === 'write') { const via = b.dataset.via || $('#via')?.value || 'auto'; if (!b.dataset.via) localStorage.setItem('bx.via', via); await api(`/api/projects/${id}/write`, 'POST', { action: b.dataset.v, via }); }
       else if (a === 'duplicate') { const np = await api(`/api/projects/${id}/duplicate`, 'POST'); toast('Duplicated: story, settings and skills copied'); location.hash = `#/p/${np.id}`; return; }
       else await api(`/api/projects/${id}/${a}`, 'POST');
       toast({ 'approve-story': 'Queued: the render PC makes preview stills next', 'approve-stills': 'Queued: the render PC renders the 3D video next', 'cancel-render': 'Cancelled. Nothing was deleted.', 'cancel-write': 'Cancelled. Nothing was changed.', retry: 'Queued again: the render PC retries the failed stage' }[a] || 'Done');
@@ -346,12 +349,10 @@ async function projectPage(id) {
 const GW_BADGE = { auth: 'Authentication Failed', forbidden: 'Authentication Failed', unreachable: 'Gateway Unreachable', timeout: 'Gateway Unreachable', model_unavailable: 'Model Unavailable', quota_exhausted: 'Quota exhausted', rate_limit: 'Rate limited', invalid_endpoint: 'Configuration Error', invalid_request: 'Configuration Error', configuration: 'Configuration Error', invalid_response: 'Invalid response' };
 let GWUI = { diag: false, extra: 0, busy: false };
 function gatewayCard(g) {
-  if (!g) return '<div class="card gw-card"><h3>⇄ Third-Party Inference Gateway</h3><p class="fine">Could not load the gateway settings. Reload the page.</p></div>';
+  if (!g) return ''; // not permitted: nothing is shown at all
   const st = g.status;
-  const badgeH = GWUI.busy ? '<span class="badge warn">Connecting…</span>' : st?.state === 'connected' && g.saved ? '<span class="badge ok">Connected</span>' : st?.state === 'failed' && g.saved ? `<span class="badge bad">${esc(GW_BADGE[st.kind] || 'Failed')}</span>` : g.sharedAvailable && !g.saved ? '<span class="badge ok">Shared by the owner</span>' : `<span class="badge">Not Connected${g.saved ? ' (not tested)' : ''}</span>`;
+  const badgeH = GWUI.busy ? '<span class="badge warn">Connecting…</span>' : st?.state === 'connected' && g.saved ? '<span class="badge ok">Connected</span>' : st?.state === 'failed' && g.saved ? `<span class="badge bad">${esc(GW_BADGE[st.kind] || 'Failed')}</span>` : `<span class="badge">Not Connected${g.saved ? ' (not tested)' : ''}</span>`;
   const head = `<div class="story-head"><h3>⇄ Third-Party Inference Gateway</h3>${badgeH}</div><p class="fine">Connect BloxStash to an external AI inference gateway using a custom endpoint, API key, authentication scheme, and model.</p>`;
-  const policy = g.isOwner ? `<label class="row"><input type="checkbox" id="gwPolicy" ${g.personalAllowed ? 'checked' : ''}> Let members add their own gateway</label>` : '';
-  if (!g.canConfigure) return `<div class="card gw-card">${head}<p class="fine">${g.sharedAvailable ? `The owner shares a gateway with you (model ${esc(g.sharedModel || '?')}). You can use it for stories; you cannot see its key or address.` : 'Only the owner can set up a gateway. The owner can share one or allow members to add their own.'}</p></div>`;
   const opts = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(v.name || v)}</option>`).join('');
   const headers = [...g.headers, ...Array.from({ length: GWUI.extra }, () => ({ name: '', secret: false, value: '' }))];
   return `<div class="card gw-card">${head}
@@ -365,7 +366,8 @@ function gatewayCard(g) {
     <span class="eyebrow">Custom Inference Headers</span>
     ${headers.map((h) => `<div class="row gw-hdr" style="flex-wrap:nowrap"><input class="gh-n" value="${esc(h.name)}" placeholder="X-Custom-Header"><input class="gh-v" ${h.secret ? `type="password" placeholder="${h.saved ? 'saved (type to replace)' : 'secret value'}"` : `value="${esc(h.value || '')}" placeholder="value"`}><label class="row"><input type="checkbox" class="gh-s" ${h.secret ? 'checked' : ''}> secret</label><button type="button" class="ghost small" data-a="gw-rm">Remove</button></div>`).join('') || '<p class="fine">None.</p>'}
     <button type="button" class="ghost small" data-a="gw-add">ADD HEADER</button>
-    ${g.isOwner ? `<label class="row"><input type="checkbox" data-g="shared" ${g.shared ? 'checked' : ''}> Share with members (workspace gateway; they never see the key)</label>` : ''}${policy}
+    <label><span>Connection timeout (seconds, 5-55)</span><input data-g="timeoutSeconds" type="number" min="5" max="55" value="${g.timeoutSeconds}"></label>
+    <p class="fine">Only you (and admins you allow in Owner Control) can see or use this gateway. Members never see it.</p>
     <div class="row" style="margin-top:8px"><button class="small" data-a="gw-save">Save</button><button class="ghost small" data-a="gw-test" ${g.saved ? '' : 'disabled'}>Test Connection</button><button class="ghost small" data-a="gw-diag">View Diagnostics</button><button class="danger small" data-a="gw-delkey" ${g.saved ? '' : 'disabled'}>Delete Key</button></div>
     ${st?.detail ? `<p class="fine ${st.state === 'failed' ? 'err' : ''}">${esc(st.detail)}</p>` : ''}
     ${GWUI.diag ? `<pre class="v">Endpoint: ${esc(st?.url || (g.base ? g.base + (g.path || g.protocols[g.protocol].path) : 'not set'))}\nProtocol: ${esc(g.protocols[g.protocol].name)}\nAuthentication: ${esc(g.authScheme)}\nModel: ${esc(g.model || 'not set')}\nLast test: ${st?.at ? esc(new Date(st.at).toLocaleString()) : 'never'}\nResult: ${esc(st?.state || 'not tested')}${st?.kind ? ` (${esc(st.kind)})` : ''}\nHTTP status: ${esc(st?.httpStatus ?? '-')}\nResponse time: ${esc(st?.ms ?? '-')} ms\nLast successful connection: ${g.lastConnected ? esc(new Date(g.lastConnected).toLocaleString()) : 'never'}</pre>` : ''}
@@ -373,9 +375,8 @@ function gatewayCard(g) {
 }
 function gatewayBody() {
   const q = (k) => $(`.gw-card [data-g="${k}"]`);
-  const body = Object.fromEntries(['base', 'protocol', 'authScheme', 'customHeader', 'model', 'path', 'maxTokens', 'temperature', 'modelsPath', 'anthropicVersion'].map((k) => [k, q(k).value.trim()]));
+  const body = Object.fromEntries(['base', 'protocol', 'authScheme', 'customHeader', 'model', 'path', 'maxTokens', 'temperature', 'modelsPath', 'anthropicVersion', 'timeoutSeconds'].map((k) => [k, q(k).value.trim()]));
   body.stream = q('stream').checked;
-  if (q('shared')) body.shared = q('shared').checked;
   if (q('key').value.trim()) body.key = q('key').value.trim();
   body.headers = [...app.querySelectorAll('.gw-hdr')].map((r) => ({ name: r.querySelector('.gh-n').value.trim(), value: r.querySelector('.gh-v').value, secret: r.querySelector('.gh-s').checked })).filter((h) => h.name);
   return body;
@@ -389,8 +390,27 @@ async function gatewayAction(a, b) {
   if (a === 'gw-models') { b.textContent = 'Loading…'; try { const r = await api('/api/gateway/models'); $('#gwModels').innerHTML = r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(''); toast(`${r.models.length} models listed: pick one in Model, then Save`); } finally { b.textContent = 'Refresh Models'; } return; }
   if (a === 'gw-delkey') { if (!confirm('Delete the gateway key? Your other providers are not touched.')) return; await api('/api/gateway/key', 'DELETE'); return aiPage(); }
 }
+const AI_STATUS_CLASS = (s) => (s === 'Connected' ? 'ok' : s === 'Not Connected' || s === 'Saved, not tested' ? '' : 'bad');
+function routerCard(rt) {
+  const pr = rt.prefs, ids = [...new Set([...pr.order, ...Object.keys(rt.providers)])].filter((id) => rt.providers[id]);
+  return `<div class="card" id="routerCard"><div class="story-head"><h3>Automatic AI provider switching</h3><span class="badge ${pr.auto && rt.autoAllowed ? 'ok' : ''}">${pr.auto && rt.autoAllowed ? 'ON' : 'OFF'}</span></div>
+    <label class="row"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''} ${rt.autoAllowed ? '' : 'disabled'}> Switch automatically when a provider has no quota, rejects its key or is offline${rt.autoAllowed ? '' : ' (turned off by the owner)'}</label>
+    <label><span>Primary provider</span><select data-r="primary"><option value="">First one that has a key</option>${ids.map((id) => `<option value="${id}" ${pr.primary === id ? 'selected' : ''}>${esc(rt.providers[id].name)}</option>`).join('')}</select></label>
+    <div class="table-wrap"><table><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>May be used as fallback</th><th>Free for me</th></tr>
+    ${ids.map((id, i) => { const v = rt.providers[id]; return `<tr data-p="${id}"><td><button type="button" class="ghost small" data-a="rt-up" ${i ? '' : 'disabled'} aria-label="Move up">↑</button> <button type="button" class="ghost small" data-a="rt-down" ${i < ids.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button></td><td>${esc(v.name)}${v.disabledByOwner ? ' <span class="badge warn">off for this workspace</span>' : ''}</td><td><span class="badge ${AI_STATUS_CLASS(v.status)}">${esc(v.status)}</span>${v.detail && v.status !== 'Connected' ? `<br><small class="fine">${esc(v.detail.slice(0, 120))}</small>` : ''}</td>
+      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="fallback" ${pr.fallback.includes(id) ? 'checked' : ''}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table></div>
+    <label class="row"><input type="checkbox" data-r="confirmPaid" ${pr.confirmPaid ? 'checked' : ''}> Ask me before switching to a provider that may charge money (only ones marked "Free for me" are used without asking)</label>
+    <div class="form-3"><label><span>Max requests a day per provider (0 = no limit)</span><input data-r="maxPerDay" type="number" min="0" value="${pr.maxPerDay}"></label><label><span>Max output tokens per request (0 = default)</span><input data-r="maxTokens" type="number" min="0" value="${pr.maxTokens}"></label><label><span>Max reported tokens a month (0 = no limit)</span><input data-r="monthlyTokens" type="number" min="0" value="${pr.monthlyTokens}"></label></div>
+    <p class="fine">${esc(rt.quota)} A request that times out or is cut off is never sent again by itself, because the provider may already have charged for it.</p></div>`;
+}
+function routerPrefsFromPage() {
+  const rows = [...app.querySelectorAll('#routerCard tr[data-p]')], on = (k) => rows.filter((r) => r.querySelector(`[data-r="${k}"]`).checked).map((r) => r.dataset.p);
+  const v = (k) => $(`#routerCard [data-r="${k}"]`);
+  return { auto: v('auto').checked, confirmPaid: v('confirmPaid').checked, primary: v('primary').value || null, order: rows.map((r) => r.dataset.p), disabled: rows.filter((r) => !r.querySelector('[data-r="use"]').checked).map((r) => r.dataset.p), fallback: on('fallback'), free: on('free'), maxPerDay: v('maxPerDay').value, maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
+}
 async function aiPage() {
-  const [d, g] = await Promise.all([api('/api/keys'), api('/api/gateway').catch(() => null)]);
+  const [d, rt] = await Promise.all([api('/api/keys'), api('/api/router')]);
+  const g = rt.gateway ? await api('/api/gateway').catch(() => null) : null;
   const card = ([id, pv]) => {
     const k = d.keys[id] || {}; const st = k.status?.state; const gk = d.getKey?.[id];
     const badgeH = k.sharedByOwner ? '<span class="badge ok">Shared by the owner</span>' : st === 'connected' ? '<span class="badge ok">Connected</span>' : st === 'failed' ? '<span class="badge bad">Failed</span>' : k.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not connected</span>';
@@ -406,16 +426,15 @@ async function aiPage() {
   };
   const all = Object.entries(d.providers);
   shell('ai', `<div class="card row ca-saveall"><button data-a="saveall">Save all keys</button><span class="fine">Saves every key you typed on this page in one go. Keys are stored encrypted on the server under your account, so signing out and in again never deletes them, and they are never sent back to any browser (the owner's included). "Connected" appears only after a real request to the provider succeeds.${d.canShare ? ' As owner you can share a key so members use it without seeing it.' : ''}</span></div>
-  <div class="card row"><label class="row" style="margin:0"><span>Default text provider</span><select id="textProv" style="width:auto">${[['auto', 'Automatic (first one with a key)'], ...all.filter(([, v]) => v.text).map(([k, v]) => [k, v.name]), ['gateway', 'Third-Party Inference Gateway']].map(([k, l]) => `<option value="${k}" ${(g?.textProvider || 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label><span class="fine">Stories, rewrites and Radar use this provider only. Nothing is sent to another one if it fails.</span></div>
+  ${routerCard(rt)}
   <span class="eyebrow">Story writing</span><div class="grid">${all.filter(([, v]) => v.text).map(card).join('')}</div>
-  <span class="eyebrow" style="margin-top:6px">Third-party gateway</span>${gatewayCard(g)}
+  ${g ? `<span class="eyebrow" style="margin-top:6px">Owner / admin only</span>${gatewayCard(g)}` : ''}
   <span class="eyebrow" style="margin-top:6px">Voice and Radar</span><div class="grid">${all.filter(([, v]) => !v.text && !v.social).map(card).join('')}</div>
   <span class="eyebrow" style="margin-top:6px">Social data APIs</span><div class="grid">${all.filter(([, v]) => v.social).map(card).join('')}</div>`);
   const typed = (id) => { const k1 = $(`[data-k="${id}"]`)?.value.trim() || '', k2 = $(`[data-k2="${id}"]`); return k2 ? (k1 && k2.value.trim() ? `${k1}:${k2.value.trim()}` : '') : k1; };
   onChange = async (e) => {
     try {
-      if (e.target.id === 'textProv') { await api('/api/prefs', 'PUT', { textProvider: e.target.value }); toast('Default text provider saved'); }
-      if (e.target.id === 'gwPolicy') { await api('/api/gateway/policy', 'PUT', { personal: e.target.checked }); toast(e.target.checked ? 'Members may add their own gateway' : 'Only the owner can set up a gateway'); }
+      if (e.target.dataset.r) { await api('/api/router', 'PUT', routerPrefsFromPage()); toast('AI switching settings saved'); return aiPage(); }
     } catch (er) { toast(er.message); }
   };
   const bodyFor = (id) => ({ key: typed(id) || undefined, ...($(`[data-m="${id}"]`) ? { model: $(`[data-m="${id}"]`).value.trim() } : {}), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
@@ -423,6 +442,7 @@ async function aiPage() {
     const b = e.target.closest('[data-a]'); if (!b) return; const id = b.dataset.id;
     try {
       if (b.dataset.a.startsWith('gw-')) { e.preventDefault(); return await gatewayAction(b.dataset.a, b); }
+      if (b.dataset.a === 'rt-up' || b.dataset.a === 'rt-down') { const tr = b.closest('tr'), other = b.dataset.a === 'rt-up' ? tr.previousElementSibling : tr.nextElementSibling; if (b.dataset.a === 'rt-up') other.before(tr); else other.after(tr); await api('/api/router', 'PUT', routerPrefsFromPage()); return aiPage(); }
       if (b.dataset.a === 'saveall') {
         b.disabled = true; b.textContent = 'Saving…';
         let n = 0; const errs = [];
@@ -716,6 +736,31 @@ AGENT_TOKEN=${esc(r.agentToken)}</textarea>`; return; }
 
 // ------------------------------------------------------------------ Owner Control (the server checks the owner on every call)
 const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1e3)} KB`);
+async function aiManagement() {
+  const box = $('#aiMgmt'); if (!box) return;
+  const m = await api('/api/router/management');
+  const ids = Object.keys(m.providers);
+  box.innerHTML = `<span class="eyebrow">AI provider management</span>
+    <div class="table-wrap"><table><tr><th>Provider</th><th>Status (your keys)</th><th>Allowed in workspace</th><th>Completed</th><th>Failed</th><th>Reported tokens in / out</th></tr>
+    ${ids.map((id) => { const v = m.providers[id], done = m.totals.filter((t) => t.provider === id && t.status === 'completed').reduce((a, t) => ({ n: a.n + t.requests, i: a.i + t.inputTokens, o: a.o + t.outputTokens }), { n: 0, i: 0, o: 0 });
+      const failed = m.errors.filter((e) => e.attempts.some((a) => a.provider === id)).length;
+      return `<tr><td>${esc(v.name)}${m.prefs.primary === id ? ' <span class="badge ok">your default</span>' : ''}</td><td>${esc(v.status)}</td><td><input type="checkbox" data-ws="${id}" ${m.workspace.disabled.includes(id) ? '' : 'checked'}></td><td>${done.n}</td><td>${failed} in recent history</td><td>${done.i} / ${done.o}</td></tr>`; }).join('')}</table></div>
+    <label class="row"><input type="checkbox" id="wsAuto" ${m.workspace.autoAllowed ? 'checked' : ''}> Automatic switching allowed in this workspace (your own setting: ${m.prefs.auto ? 'ON' : 'OFF'}, change it in Connect AI)</label>
+    <label><span>Max AI requests a day per member, per provider (0 = no limit)</span><input id="wsMax" type="number" min="0" value="${m.workspace.memberMaxPerDay}" style="max-width:160px"></label>
+    <h4>Third-party gateway (owner / permitted admins only)</h4>
+    <label class="row"><input type="checkbox" id="gwFallback" ${m.gatewayRules.fallback ? 'checked' : ''}> Enable gateway fallback (for you and permitted admins)</label>
+    <div class="form-2"><label><span>Gateway priority in the fallback order</span><select id="gwPriority"><option value="last" ${m.gatewayRules.priority === 'last' ? 'selected' : ''}>After the other providers</option><option value="first" ${m.gatewayRules.priority === 'first' ? 'selected' : ''}>Before the other providers</option></select></label><label><span>Gateway requests a day (0 = no limit)</span><input id="gwMax" type="number" min="0" value="${m.gatewayRules.maxPerDay}"></label></div>
+    <p class="fine">Admins who may manage and use the gateway:</p>${m.admins.map((a) => `<label class="row"><input type="checkbox" data-adm="${a.id}" ${a.gateway ? 'checked' : ''}> ${esc(a.name)} (${esc(a.email)})</label>`).join('') || '<p class="fine">No admins yet. Change a member\'s role in Members first.</p>'}
+    <div class="row"><button class="small" id="aiSave">Save AI settings</button></div>
+    <h4>Recent provider errors and switches</h4>${m.errors.length ? `<div class="table-wrap"><table><tr><th>When</th><th>Who</th><th>Task</th><th>What happened</th><th>Answered by</th></tr>${m.errors.map((e) => `<tr><td>${esc(new Date(e.at).toLocaleString())}</td><td>${esc(e.who)}</td><td>${esc(e.task)}</td><td>${e.attempts.map((a) => `${esc(m.names[a.provider] || a.provider)}: ${esc(String(a.kind).replace(/_/g, ' '))}`).join(' → ')}</td><td>${e.status === 'completed' ? esc(m.names[e.used] || e.used) : esc(e.status)}</td></tr>`).join('')}</table></div>` : '<p class="fine">None.</p>'}`;
+  $('#aiSave').addEventListener('click', async () => {
+    try {
+      await api('/api/router/management', 'PUT', { disabled: [...box.querySelectorAll('[data-ws]')].filter((x) => !x.checked).map((x) => x.dataset.ws), autoAllowed: $('#wsAuto').checked, memberMaxPerDay: $('#wsMax').value,
+        gatewayRules: { fallback: $('#gwFallback').checked, priority: $('#gwPriority').value, maxPerDay: $('#gwMax').value }, gatewayAdmins: [...box.querySelectorAll('[data-adm]')].filter((x) => x.checked).map((x) => x.dataset.adm) });
+      toast('AI settings saved'); aiManagement();
+    } catch (er) { toast(er.message); }
+  });
+}
 async function ownerPage() {
   if (!ME.isOwner) return shell('owner', '<div class="card"><h3>Owner only</h3><p class="fine">This page is only for the owner.</p></div>');
   let o, b, a;
@@ -745,6 +790,8 @@ async function ownerPage() {
       ${o.failedJobs.length ? `<span class="eyebrow" style="margin-top:16px">Recent failed renders</span>${o.failedJobs.map((j) => `<p class="fine"><b>${esc(j.title)}</b> (${esc(j.kind)}) · ${esc(new Date(j.at).toLocaleString())}<br>${esc(j.error || '')}</p>`).join('')}` : ''}</div>
   </div>
   <div class="card"><span class="eyebrow">Audit log</span><table><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr>${a.audit.slice(0, 40).map((x) => `<tr><td>${esc(new Date(x.at).toLocaleString())}</td><td>${esc(x.email || '—')}</td><td>${esc(x.action)}</td><td class="fine">${esc(x.detail || '')}</td></tr>`).join('')}</table></div>`);
+  $('#page').insertAdjacentHTML('beforeend', '<div class="card" id="aiMgmt"><p class="fine">Loading AI provider management…</p></div>');
+  aiManagement().catch((er) => { const x = $('#aiMgmt'); if (x) x.innerHTML = `<p class="callout bad">${esc(er.message)}</p>`; });
   onClick = async (e) => {
     const btn = e.target.closest('[data-a]'); if (!btn) return;
     try {

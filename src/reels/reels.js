@@ -540,10 +540,12 @@ function writerHTML(p) {
       <p><b>Cause:</b> ${esc(d.cause || w.error)}</p>${d.details ? `<p><b>Details:</b> ${esc(d.details)}</p>` : ''}
       ${d.possibleCauses?.length ? `<p><b>Possible causes:</b></p><ul>${d.possibleCauses.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
       <p class="fine">Your prompt, settings, characters, world and current script are unchanged and saved.</p>
+      ${w.attempts?.length ? `<p class="fine">Tried: ${w.attempts.map((x) => `${esc(x.name)} (${esc(String(x.kind).replace(/_/g, ' '))}${x.skipped ? ', skipped' : ''})`).join(' → ')}</p>` : ''}
+      ${w.alternatives?.length ? `<p><b>AI PROVIDER UNAVAILABLE.</b> Choose another available provider:</p><div class="row wrap">${w.alternatives.map((x) => `<button class="btn tiny" data-a="retrywrite" data-via="${esc(x.id)}">Switch to ${esc(x.name)} (${esc(x.status)}${x.needsOk ? ', may charge' : ''})</button>`).join('')}</div>` : ''}
       <div class="row wrap"><button class="btn tiny" data-a="retrywrite">Retry</button><button class="btn tiny ghost" data-a="openai">Open AI settings</button><button class="btn tiny ghost" data-a="testai">Test Connect AI</button></div></div>`;
   } else if (w?.state === 'cancelled') state = `<p class="callout">Generation cancelled. Nothing was changed. <button class="btn tiny" data-a="retrywrite">Retry</button></p>`;
   else if (w?.state === 'done' && w.scenes) state = `<p class="callout ok">Scene plan made (${w.scenes} scenes, ${esc(p.scenePlanAI?.provider || w.route || '')}). The script was not changed.</p>`;
-  else if (w?.state === 'done') state = `${w.note ? `<p class="callout">${esc(w.note)}</p>` : ''}<p class="callout ok">New version written (${esc(p.storyMeta?.provider || w.route || '')}${w.words ? `, ${w.words} words` : ''}). ${w.skillsLoaded?.length ? `Skills: ${esc(w.skillsLoaded.join(', '))}. ` : ''}${w.filesRead?.length ? `Skill files: ${esc(w.filesRead.map((f) => f.split('/').slice(-2).join('/')).join(', '))}.` : ''} Review it, then approve. The previous script is kept under Versions.</p>`;
+  else if (w?.state === 'done') state = `${w.switched ? `<p class="callout">Switched provider automatically: ${esc((w.attempts || []).map((x) => `${x.name} ${String(x.kind).replace(/_/g, ' ')}`).join(', '))}.</p>` : ''}${w.note ? `<p class="callout">${esc(w.note)}</p>` : ''}<p class="callout ok">New version written (${esc(p.storyMeta?.provider || w.route || '')}${w.words ? `, ${w.words} words` : ''}). ${w.skillsLoaded?.length ? `Skills: ${esc(w.skillsLoaded.join(', '))}. ` : ''}${w.filesRead?.length ? `Skill files: ${esc(w.filesRead.map((f) => f.split('/').slice(-2).join('/')).join(', '))}.` : ''} Review it, then approve. The previous script is kept under Versions.</p>`;
   return `<div class="vm-writer"><div class="row wrap"><b class="fine">Story writer</b>${routeSel}
     <button class="btn tiny" data-a="skillwrite" data-v="generate" ${dis(true)}>${running ? 'Writing…' : 'Write story'}</button>
     <button class="btn tiny ghost" data-a="skillwrite" data-v="rewrite" ${dis(p.script)}>Rewrite</button>
@@ -879,7 +881,7 @@ async function onClick(e) {
     } else if (a === 'skillwrite' || a === 'retrywrite') {
       if (Object.keys(V.dirty).length) throw new Error('Your edits could not be saved, so generation did not start (nothing was lost; they are kept in this browser). Check the save status.');
       const action = a === 'retrywrite' ? (p.storyWriter?.action || 'generate') : b.dataset.v;
-      const st = await api(`/api/video-projects/${p.id}/write-story`, { method: 'POST', body: { action, via: V.via } });
+      const st = await api(`/api/video-projects/${p.id}/write-story`, { method: 'POST', body: { action, via: b.dataset.via || V.via } });
       ui.toast(st.state === 'running' ? `Story writer started (${st.route === 'claude-code' ? 'Claude Code skills' : st.route})` : 'Story writer could not start: setup required (details in the Story tab)');
     } else if (a === 'cancelwrite') {
       await api(`/api/video-projects/${p.id}/write-story`, { method: 'DELETE' });

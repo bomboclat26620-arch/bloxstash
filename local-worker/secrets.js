@@ -70,7 +70,7 @@ export function publicProviders(ns = null) {
   }
   if (ns) for (const [key, p] of Object.entries(s.providers)) {
     const [owner, id] = key.split(':');
-    if (owner !== ns && p.shared && p.secret && !out[id]) out[id] = { saved: true, last4: null, model: p.model || null, base: p.base || null, status: p.status || null, sharedByOwner: true };
+    if (owner !== ns && id !== 'gateway' && p.shared && p.secret && !out[id]) out[id] = { saved: true, last4: null, model: p.model || null, base: p.base || null, status: p.status || null, sharedByOwner: true };
   }
   return { providers: out, encryption: masterKey().source };
 }

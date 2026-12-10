@@ -1,5 +1,5 @@
-// The website's third-party inference gateway: per-member settings, the owner's optional shared gateway, and a network
-// guard. The server calls addresses that people type, so it only ever connects to public https addresses (checked at
+// The website's third-party inference gateway: one workspace gateway for the owner (and admins the owner grants), and
+// a network guard. The server calls addresses that people type, so it only ever connects to public https addresses (checked at
 // connect time, so a DNS answer cannot be swapped for an internal one), and never follows redirects.
 // Storage: one row in user_keys (provider "gateway"); the whole bundle (key, secret header values, settings) is
 // encrypted with the same AES-256-GCM key as the other provider keys. Nothing secret is ever sent to a browser.
@@ -57,50 +57,45 @@ export function makeSafeFetch({ testOrigin = null } = {}) {
   return safeFetch;
 }
 
-export function makeGatewayHub({ db, enc, dec, metaGet, metaSet, testOrigin = null }) {
+export function makeGatewayHub({ db, enc, dec, may, testOrigin = null }) {
+  // One workspace gateway, stored under the owner's account. may(u) = owner, or an admin the owner granted it: it is
+  // asked on every call. Members get no data and no requests from here.
   const fetcher = makeSafeFetch({ testOrigin });
   const now = () => new Date().toISOString();
   const unpack = (row) => { if (!row) return null; try { const b = JSON.parse(dec(row.secret)); return { row, key: b.key || '', secretHeaders: b.secretHeaders || {}, config: { ...DEFAULTS, ...(b.config || {}) } }; } catch { return null; } };
-  const own = async (u) => unpack(await db.one("SELECT * FROM user_keys WHERE user_id=$1 AND provider='gateway'", [u.id]));
-  const ownerShared = async () => unpack(await db.one("SELECT k.* FROM user_keys k JOIN users u ON u.id=k.user_id WHERE k.provider='gateway' AND k.shared=1 AND u.role='owner'", []));
-  const personalAllowed = async () => !!(await metaGet('gatewayPersonal', false));
-  const mayConfigure = async (u) => u.role === 'owner' || (u.role !== 'viewer' && await personalAllowed());
+  const ownerId = async () => (await db.one("SELECT id FROM users WHERE role='owner'"))?.id || null;
+  const stored = async () => unpack(await db.one("SELECT k.* FROM user_keys k JOIN users u ON u.id=k.user_id WHERE k.provider='gateway' AND u.role='owner'", []));
+  const need = async (u) => { if (!(await may(u))) throw err(403, 'You do not have access to this.'); };
 
-  /** the gateway this member's requests use: their own (when permitted) or the one the owner shares */
-  async function pick(u) {
-    if (await mayConfigure(u)) { const mine = await own(u); if (mine?.key) return { ...mine, scope: 'personal' }; }
-    const s = await ownerShared();
-    return s?.key ? { ...s, scope: s.row.user_id === u.id ? 'personal' : 'workspace (shared by the owner)' } : null;
-  }
+  /** the gateway for a request, or null when this member may not use it or none is set up */
+  async function pick(u) { if (!(await may(u))) return null; const g = await stored(); return g?.key ? { ...g, scope: 'workspace' } : null; }
 
   async function view(u) {
-    const can = await mayConfigure(u), mine = can ? await own(u) : null, shared = await ownerShared();
-    const c = mine?.config || DEFAULTS;
-    const status = mine?.row.status ? JSON.parse(mine.row.status) : null;
+    await need(u);
+    const g = await stored(), c = g?.config || DEFAULTS;
     return {
-      canConfigure: can, isOwner: u.role === 'owner', personalAllowed: await personalAllowed(), sharedAvailable: !!shared?.key && shared.row.user_id !== u.id,
-      sharedModel: shared?.key && shared.row.user_id !== u.id ? shared.config.model : null,
-      saved: !!mine?.key, keyLast4: mine?.key ? mine.row.last4 : null, shared: !!Number(mine?.row.shared || 0), status, lastConnected: mine?.config.lastConnected || null,
+      saved: !!g?.key, keyLast4: g?.key ? g.row.last4 : null, status: g?.row.status ? JSON.parse(g.row.status) : null, lastConnected: c.lastConnected || null,
       base: c.base, path: c.path, modelsPath: c.modelsPath, protocol: c.protocol, authScheme: c.authScheme, customHeader: c.customHeader, model: c.model, maxTokens: c.maxTokens,
-      temperature: c.temperature, stream: !!c.stream, anthropicVersion: c.anthropicVersion,
-      headers: (c.headers || []).map((h) => ({ name: h.name, secret: h.secret, value: h.secret ? null : h.value, saved: h.secret ? !!mine?.secretHeaders[h.name.toLowerCase()] : true })),
+      temperature: c.temperature, stream: !!c.stream, anthropicVersion: c.anthropicVersion, timeoutSeconds: c.timeoutSeconds || 55,
+      headers: (c.headers || []).map((h) => ({ name: h.name, secret: h.secret, value: h.secret ? null : h.value, saved: h.secret ? !!g?.secretHeaders[h.name.toLowerCase()] : true })),
       protocols: PROTOCOLS, authSchemes: AUTH_SCHEMES,
     };
   }
 
-  async function store(u, bundle, { shared, status, model, last4 }) {
-    await db.q("INSERT INTO user_keys(user_id,provider,secret,last4,model,shared,status,updated_at) VALUES($1,'gateway',$2,$3,$4,$5,$6,$7) ON CONFLICT (user_id,provider) DO UPDATE SET secret=excluded.secret, last4=excluded.last4, model=excluded.model, shared=excluded.shared, status=excluded.status, updated_at=excluded.updated_at",
-      [u.id, enc(JSON.stringify(bundle)), last4, model || null, shared, status, now()]);
+  async function store(bundle, { status, model, last4 }) {
+    const id = await ownerId(); if (!id) throw err(409, 'There is no owner account yet.');
+    await db.q("INSERT INTO user_keys(user_id,provider,secret,last4,model,shared,status,updated_at) VALUES($1,'gateway',$2,$3,$4,0,$5,$6) ON CONFLICT (user_id,provider) DO UPDATE SET secret=excluded.secret, last4=excluded.last4, model=excluded.model, shared=0, status=excluded.status, updated_at=excluded.updated_at",
+      [id, enc(JSON.stringify(bundle)), last4, model || null, status, now()]);
   }
 
   async function save(u, b) {
-    if (!(await mayConfigure(u))) throw err(403, 'Only the owner can set up a gateway. The owner can allow members to add their own.');
-    if ('shared' in b && u.role !== 'owner') throw err(403, 'Only the owner can share a gateway.');
-    const cur = await own(u);
+    await need(u);
+    const cur = await stored();
     const current = cur?.config || DEFAULTS;
     const next = validateSettings(b, current);
     if (!next.base) throw err(400, 'Enter the gateway base URL.');
     try { fetcher.check(next.base); } catch (e) { throw err(400, e.message); }
+    if ('timeoutSeconds' in b) next.timeoutSeconds = Math.max(5, Math.min(55, Math.round(Number(b.timeoutSeconds) || 55))); // a web request is cut off at 60 s
     let key = cur?.key || '';
     if (typeof b.key === 'string' && b.key.trim()) { if (b.key.trim().length > 600 || /[\r\n]/.test(b.key)) throw err(400, 'The gateway API key is not valid text.'); key = b.key.trim(); }
     const secretHeaders = {};
@@ -108,37 +103,35 @@ export function makeGatewayHub({ db, enc, dec, metaGet, metaSet, testOrigin = nu
     next.headers = (next.headers || []).map((h) => ({ name: h.name, secret: h.secret, ...(h.secret ? {} : { value: h.value }) }));
     // a saved key is tied to the address it was typed for: moving the gateway means typing the key again
     if (cur?.key && !b.key && new URL(next.base).origin !== new URL(current.base || next.base).origin) throw err(400, 'The gateway address changed: type the API key again, so a saved key is never sent to a new address by mistake.');
-    const same = cur && JSON.stringify({ ...current, lastConnected: undefined, headers: current.headers }) === JSON.stringify({ ...next, lastConnected: undefined }) && key === cur.key;
-    await store(u, { key, secretHeaders, config: next }, { shared: 'shared' in b ? (b.shared ? 1 : 0) : Number(cur?.row.shared || 0), status: same ? cur.row.status : null, model: next.model, last4: key.slice(-4) });
+    const same = cur && JSON.stringify({ ...current, lastConnected: undefined }) === JSON.stringify({ ...next, lastConnected: undefined }) && key === cur.key;
+    await store({ key, secretHeaders, config: next }, { status: same ? cur.row.status : null, model: next.model, last4: key.slice(-4) });
     return view(u);
   }
 
   async function deleteKey(u) {
-    const cur = await own(u); if (!cur) return view(u);
-    await store(u, { key: '', secretHeaders: {}, config: cur.config }, { shared: 0, status: null, model: cur.config.model, last4: '' });
+    await need(u);
+    const cur = await stored(); if (!cur) return view(u);
+    await store({ key: '', secretHeaders: {}, config: cur.config }, { status: null, model: cur.config.model, last4: '' });
     return view(u);
   }
 
   async function test(u, model) {
+    await need(u);
     const g = await pick(u); if (!g) throw err(400, 'Save a gateway URL and API key first.');
     const result = await gatewayTest(g.config, g.key, g.secretHeaders, { model: model || undefined, fetcher });
-    if (g.row.user_id === u.id) {
-      if (result.state === 'connected') g.config.lastConnected = result.at;
-      await store(u, { key: g.key, secretHeaders: g.secretHeaders, config: g.config }, { shared: Number(g.row.shared || 0), status: JSON.stringify(result), model: g.config.model, last4: g.row.last4 });
-    }
+    if (result.state === 'connected') g.config.lastConnected = result.at;
+    await store({ key: g.key, secretHeaders: g.secretHeaders, config: g.config }, { status: JSON.stringify(result), model: g.config.model, last4: g.row.last4 });
     return result;
   }
 
-  async function models(u) { const g = await pick(u); if (!g) throw err(400, 'Save a gateway URL and API key first.'); return gatewayModels(g.config, g.key, g.secretHeaders, { fetcher }); }
+  async function models(u) { await need(u); const g = await pick(u); if (!g) throw err(400, 'Save a gateway URL and API key first.'); return gatewayModels(g.config, g.key, g.secretHeaders, { fetcher }); }
 
-  /** one text request through the gateway this member is entitled to */
-  async function chat(u, { system, user, signal }) {
-    const g = await pick(u); if (!g) throw gwError('not_configured', 'No gateway is available to you. Add one in Connect AI.');
-    const r = await gatewayCall(g.config, g.key, g.secretHeaders, { system, user, signal, timeoutMs: 55000, fetcher });
-    return { text: r.text, model: r.model, scope: g.scope };
+  /** one text request through the gateway, for a permitted user only */
+  async function chat(u, { system, user, signal, maxTokens }) {
+    const g = await pick(u); if (!g) throw gwError('not_configured', 'That provider is not available to you.');
+    const r = await gatewayCall(g.config, g.key, g.secretHeaders, { system, user, signal, maxTokens: maxTokens ? Math.min(maxTokens, g.config.maxTokens) : g.config.maxTokens, timeoutMs: (g.config.timeoutSeconds || 55) * 1000, fetcher });
+    return { text: r.text, model: r.model, usage: r.usage, scope: g.scope };
   }
 
-  async function setPolicy(u, personal) { if (u.role !== 'owner') throw err(403, 'Only the owner can change this.'); await metaSet('gatewayPersonal', !!personal); return view(u); }
-
-  return { view, save, deleteKey, test, models, chat, pick, setPolicy };
+  return { view, save, deleteKey, test, models, chat, pick };
 }

@@ -3,6 +3,17 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.10.0 - 2026-12-10
+- Smart AI provider switching (website and PC), in one shared router: choose a primary provider, order, which ones may
+  be used as fallback, which are free for you, and limits. Switching is OFF until you turn it on, and a provider that
+  may charge money is not used without your OK. With it off, a failure lists the other providers to switch to.
+- Errors are read properly: a temporary rate limit waits and retries; no quota, billing, bad key or bad model is not
+  retried; a timeout, cut stream or unreadable answer is never re-sent (it may already be billed). Your story is kept.
+- The third-party gateway is now Owner only, plus admins the owner grants in Owner Control. Members cannot see it and
+  its routes answer 403. Member sharing and personal member gateways were removed. New connection timeout setting.
+- Owner Control: AI provider management (workspace on/off per provider, switching, member daily limit, gateway
+  fallback, priority and limit, admin grants, totals and error history).
+
 ## v1.9.0 - 2026-12-10
 - Third-party inference gateway on the website too: Connect AI card (base URL, static API key, x-api-key / Bearer /
   custom header, secret custom headers, protocol, model with Refresh Models, request path, tokens, temperature,

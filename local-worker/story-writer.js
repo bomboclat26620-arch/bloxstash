@@ -17,8 +17,9 @@ import { ROOT, getProject, saveProject, library, now, httpErr } from './projects
 import { DURATION, clampTarget } from './duration.js';
 import { requireSkills, updateRecord, markUsed, markLoaded, verifyRequiredSkills } from './production.js';
 import { projectSkills, instructionPack } from './skill-select.js';
-import { TEXT_PROVIDERS, chatFull, causeOf } from './ai-providers.js';
+import { TEXT_PROVIDERS, causeOf } from './ai-providers.js';
 import { publicProviders } from './secrets.js';
+import { generate } from './ai-router.js';
 
 const SK = path.join(ROOT, '.claude', 'skills');
 const active = new Map(); // projectId -> { runId, child?, abort? }
@@ -218,7 +219,7 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
   const finishFail = (kind, details) => { setWriter(id, runId, { state: 'failed', finishedAt: now(), error: details, diagnostic: diagnose(kind, details, route) }); if (active.get(id) === ctl) active.delete(id); };
   // the instructions for this task come from the project's selected skills only (selection order = priority)
   const task = action === 'scenes' ? 'scenes' : action === 'fit' ? 'fit' : 'story';
-  const pack = instructionPack(projectSkills(p0), task, route);
+  let pack = instructionPack(projectSkills(p0), task, route);
   if (!pack.skills.length) {
     const d = diagnose('not_configured', `None of this project's selected skills (${projectSkills(p0).join(', ')}) gives ${task === 'scenes' ? 'scene planning' : 'story writing'} instructions${pack.skipped.length ? ` (${pack.skipped.map((x) => `${x.name}: ${x.why}`).join('; ')})` : ''}. Add a story skill such as roblox-in-this-town in Production Skills.`, route);
     const st = { state: 'failed', action, at: now(), finishedAt: now(), error: d.details, diagnostic: d, runId: crypto.randomUUID() };
@@ -272,25 +273,29 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
   } else {
     const ac = new AbortController();
     ctl.abort = ac;
-    const system = `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`;
+    // each provider gets instructions that fit it (Groq's free tier needs the smaller pack)
+    const systemFor = (pid) => { pack = instructionPack(projectSkills(p0), task, pid); return `You are the story writer of the BloxStash video engine (three.js in Remotion, not Roblox Studio). Follow these installed skill files exactly where they apply to the STORY and SCRIPT; ignore anything about Roblox Studio, MCP, Luau or rendering.\n\n${pack.text}\n\nReply with JSON only.`; };
     (async () => {
       try {
         // a streaming gateway: keep the text received so far on the project, so Video Maker can show it arriving
         let saved = 0;
         const onDelta = (_, all) => { if (Date.now() - saved < 700 || ctl.cancelled) return; saved = Date.now(); setWriter(id, runId, { partial: all.slice(-6000) }); };
-        const reply = await chatFull(route, { system, user: brief(p, action), signal: ac.signal, model: publicProviders(ns).providers[route]?.model || undefined, ns, onDelta });
+        // switching rules live in the router; text from a provider that failed is dropped before the next one starts
+        const requested = routeNote ? route : via === 'auto' ? null : via;
+        const reply = await generate({ system: systemFor, user: brief(p, action), task: action, projectId: id, requested, signal: ac.signal, ns, onDelta, onProvider: (pid) => { route = pid; setWriter(id, runId, { route: pid, partial: null }); } });
         const text = reply.text;
         if (ctl.cancelled) return;
         let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
         if (!(action === 'scenes' ? json?.scenes : json?.script)) return finishFail('invalid_response', `${TEXT_PROVIDERS[route].name} answered without a ${action === 'scenes' ? 'scene plan' : 'script'}.`);
         const r = accept(action, id, runId, json, { action, provider: `${TEXT_PROVIDERS[route].name} (Connect AI), model ${reply.model}, with skill files`, skills: pack.skills, files: pack.files, route });
-        if (r.ok) setWriter(id, runId, { model: reply.model, partial: null });
+        if (r.ok) setWriter(id, runId, { model: reply.model, partial: null, switched: reply.switched, requested: reply.requested, attempts: reply.attempts.map((x) => ({ name: TEXT_PROVIDERS[x.provider]?.name || x.provider, kind: x.kind, skipped: !!x.skipped })) });
         if (!r.ok && !r.stale) return finishFail('invalid_response', r.problem);
         if (r.ok) record({ skills: pack.skills, files: pack.files, how: `the worker read ${pack.files.join(', ')} from .claude/skills and gave them to ${TEXT_PROVIDERS[route].name} (model ${reply.model}) as the ${what} rules${pack.detail.some((d) => d.truncated || d.omitted) ? ` (shortened to fit: ${pack.detail.filter((d) => d.truncated || d.omitted).map((d) => `${d.file}${d.omitted ? ' left out' : ' cut'}`).join(', ')})` : ''}`, evidence: action === 'scenes' ? 'scene plan' : `${r.words} words` });
         if (active.get(id) === ctl) active.delete(id);
       } catch (e) {
         if (ctl.cancelled || e.kind === 'cancelled') return;
         finishFail(e.kind || 'invalid_response', e.message);
+        setWriter(id, runId, { alternatives: e.alternatives || [], attempts: (e.attempts || []).map((x) => ({ name: TEXT_PROVIDERS[x.provider]?.name || x.provider, kind: x.kind, skipped: !!x.skipped })) });
       }
     })();
   }
