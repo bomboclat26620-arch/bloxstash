@@ -3,6 +3,19 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.7.3 - 2026-12-10
+- Fix: voice generation failed with "python.exe exited with 103: No Python at ...cpython-3.12.16...". The engine's
+  Python 3.12.16 had been installed into a sandboxed tool's private file layer, so it was missing from the real disk;
+  it is now installed for real with `uv python install 3.12.16` (the environment and its packages were unchanged).
+- One Python service for every step (local-worker/python.js): the interpreter is run, not just found; a job checks it
+  before starting and repairs a missing base Python once with uv, or stops with the reason.
+- Video Maker > Engine > Python status: version, 64-bit, executable, environment, base interpreter, uv, dependencies,
+  Kokoro and faster-whisper; Detect, Repair, Install Missing Dependencies, Test Voice Generation (a real short
+  narration, checked as audio), View Python Logs. Owner and admins only when members use the app.
+- Retry Failed Stage continues the failed job from the step that failed (also after a worker restart) while the story
+  is unchanged; if that is not possible the stage starts fresh instead of leaving the website's job waiting.
+- tools/python-check.ps1 and tools/voice-test.ps1: the same checks from a normal terminal.
+
 ## v1.7.2 - 2026-12-10
 - Fix: Radar "Create My Version" (and other AI calls on the website) failed with "EROFS: read-only file system ...
   .secrets-key": an AI call that brings the member's own key no longer touches the PC app's local key store. The

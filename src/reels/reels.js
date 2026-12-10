@@ -650,10 +650,35 @@ function recordHTML() {
   <details><summary>${(r.scriptsExecuted || []).length} scripts executed</summary><ul>${(r.scriptsExecuted || []).slice(-60).map((x) => `<li><code>${esc(x.step)}</code> ${esc(x.program)} ${esc(x.script)}</li>`).join('')}</ul></details>
   ${(r.errors || []).length ? `<details><summary>${r.errors.length} error(s)</summary><ul>${r.errors.map((e) => `<li>${esc(e.step || '')}: ${esc(e.message)}</li>`).join('')}</ul></details>` : ''}`;
 }
+// ---- Python of the video engine (real checks from the worker; owner/admin only when members use the app)
+function pythonHTML() {
+  const py = V.py;
+  if (!py) return '<h4>Python status</h4><p class="fine">Checking Python… <button class="btn tiny ghost" data-a="py" data-v="detect">Detect Python</button></p>';
+  if (py.error) return `<h4>Python status</h4><p class="fine">${esc(py.error)}</p>`;
+  const row = (l, ok, v) => `<li class="${ok ? 'ok' : 'bad'}"><b>${ok ? '✓' : '✕'}</b><div><strong>${esc(l)}</strong><span>${esc(v)}</span></div></li>`;
+  const pk = py.packages || {};
+  const r = V.pyResult;
+  return `<h4>Python status ${py.ok ? '<span class="badge ok">working</span>' : '<span class="badge bad">needs repair</span>'}</h4>
+  <ul class="vm-check">${row('Python installed', !!py.version, py.version ? `Python ${py.version}` : py.problem || 'not working')}
+    ${row('Architecture', py.arch === '64bit', py.arch || 'unknown')}
+    ${row('Executable', !!py.version, py.executable)}
+    ${row('Virtual environment', !!py.venv, py.venv ? `${py.venv} (made from Python ${py.venvVersion || '?'})` : 'video-engine/.venv missing')}
+    ${row('Base interpreter on disk', py.baseExists, py.base || 'unknown')}
+    ${row('uv', !!py.uv, py.uv || 'not installed (needed only for automatic repair)')}
+    ${row('Dependencies', !(py.missingPackages || []).length && !!py.version, Object.entries(pk).map(([k, v]) => `${k} ${v ? '✓' : '✕'}`).join(', ') || 'not checked')}
+    ${row('Text-to-speech (Kokoro)', !!py.tts, py.tts ? 'available' : 'not available')}
+    ${row('Word timing (faster-whisper)', !!py.whisper, py.whisper ? 'available' : 'not available')}</ul>
+  <p class="fine">Checked ${esc(new Date(py.at).toLocaleTimeString())} by running the interpreter.</p>
+  <div class="row wrap"><button class="btn tiny ghost" data-a="py" data-v="detect">Detect Python</button><button class="btn tiny" data-a="py" data-v="repair" ${py.ok ? 'disabled title="Python works: nothing to repair"' : ''}>Repair Python</button>
+    <button class="btn tiny ghost" data-a="py" data-v="install" ${(py.missingPackages || []).length ? '' : 'disabled'}>Install Missing Dependencies</button><button class="btn tiny ghost" data-a="py" data-v="test-voice" ${py.ok ? '' : 'disabled'}>Test Voice Generation</button><button class="btn tiny ghost" data-a="py" data-v="logs">View Python Logs</button></div>
+  ${V.pyBusy ? `<p class="callout">${esc(V.pyBusy)}</p>` : ''}
+  ${r ? `<p class="callout ${r.ok === false ? 'bad' : 'ok'}">${esc(r.text)}</p>` : ''}`;
+}
 function engineHTML() {
   const st = V.status;
   const e = V.eng;
-  return `<ul class="vm-check">${st.items.map((i) => `<li class="${i.ok ? 'ok' : 'bad'}"><b>${i.ok ? '✓' : '✕'}</b><div><strong>${esc(i.label)}</strong><span>${esc(i.value)}</span></div></li>`).join('')}</ul>
+  if (!V.py && !V.pyLoading) { V.pyLoading = true; api('/api/engine/python').then((x) => { V.py = x; }).catch((er) => { V.py = { error: er.message }; }).finally(() => { V.pyLoading = false; if (V?.tab === 'engine') render(); }); }
+  return `${pythonHTML()}<ul class="vm-check">${st.items.map((i) => `<li class="${i.ok ? 'ok' : 'bad'}"><b>${i.ok ? '✓' : '✕'}</b><div><strong>${esc(i.label)}</strong><span>${esc(i.value)}</span></div></li>`).join('')}</ul>
   <p class="fine">${esc(st.costs)} Remotion is free for individuals and small teams; companies need a Remotion company license (remotion.dev/license).</p>
   <button class="btn tiny ghost" data-a="recheck">Check again</button>
   ${e ? `<h4>Production settings (saved, used by every entry point)</h4><dl class="vm-props">${[['Video engine', e.settings.videoEngine], ['Story skill', e.settings.storySkill], ['Caption skill', e.settings.captionSkill], ['Roblox Studio', e.settings.robloxStudio], ['Renderer', e.settings.renderer], ['Visual style', e.settings.visualStyle], ['Length', `${e.settings.minSeconds}-${e.settings.maxSeconds} s (default ${e.settings.defaultSeconds})`], ['FPS / aspect', `${e.settings.fps} / ${e.settings.aspect}`], ['Default resolution', e.settings.defaultResolution]].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
@@ -787,6 +812,18 @@ async function onClick(e) {
       ui.toast(`Deleted: moved to ${r.movedTo}`); return refresh(false);
     }
     if (a && a.startsWith('sk-')) return skillAction(a, b);
+    if (a === 'py') {
+      const v = b.dataset.v;
+      if (v === 'logs') { const l = await api('/api/engine/python/logs'); ui.openModal(`<div class="modal-head"><h2>Python log</h2><button class="icon-btn" onclick="BV.closeModal()">✕</button></div><pre class="vm-log">${esc(l.log || '(empty)')}</pre>`, 'wide'); return; }
+      V.pyBusy = { detect: 'Running Python…', repair: 'Repairing: reinstalling the missing Python with uv (can take a minute)…', install: 'Installing the missing packages into video-engine/.venv…', 'test-voice': 'Generating a short real narration with Kokoro…' }[v]; V.pyResult = null; render();
+      try {
+        const r = await api(`/api/engine/python/${v}`, { method: 'POST' });
+        if (v === 'detect') { V.py = r; V.pyResult = { ok: r.ok, text: r.ok ? `Python ${r.version} (${r.arch}) works.` : r.problem }; }
+        else if (v === 'test-voice') V.pyResult = r.ok ? { ok: true, text: `Voice generated: ${r.seconds} s, ${r.rate} Hz, ${r.voice}, ${Math.round(r.bytes / 1024)} KB (${r.file}).` } : { ok: false, text: r.problem };
+        else { V.py = r.status; V.pyResult = { ok: r.status?.ok, text: `${r.note || ''} ${(r.steps || []).join('; ')}`.trim() }; }
+      } catch (er) { V.pyResult = { ok: false, text: er.message }; }
+      V.pyBusy = null; V.status = await api('/api/engine/status').catch(() => V.status); return render();
+    }
     if (a === 'tab') { V.tab = b.dataset.v; localStorage.setItem('vm.lastTab', V.tab); return render(); }
     if (a === 'genfull' || a === 'fullretry') {
       if (b.disabled) return;

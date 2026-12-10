@@ -21,6 +21,7 @@ import { requireSkills, verifyRequiredSkills, engineSettings, saveEngineSettings
 import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRoutes, recoverWriters } from './story-writer.js';
 import { setSecret, deleteSecret, publicProviders, updateMeta, useEnvReader } from './secrets.js';
 import { GET_KEY } from './data-apis.js';
+import { checkPython, repairPython, installMissing, testVoice, pythonLog } from './python.js';
 import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
 import * as radar from './radar.js';
@@ -43,14 +44,15 @@ let statusCache = null;
 function engineStatus(force) {
   if (statusCache && !force && Date.now() - statusCache.t < 30000) return statusCache.v;
   const py = PY;
-  const pkgs = fs.existsSync(py) ? JSON.parse(spawnSync(py, ['-c', 'import importlib.util as u, json; print(json.dumps({m: bool(u.find_spec(m)) for m in ["kokoro","faster_whisper","soundfile","numpy","scipy","PIL"]}))'], { encoding: 'utf8' }).stdout || '{}') : {};
+  const pyst = checkPython(); // runs the interpreter (a file that exists is not enough)
+  const pkgs = pyst.packages || {};
   const nodeV = process.versions.node;
   const mods = ['remotion', '@remotion/three', '@remotion/renderer', '@react-three/fiber', 'three', 'react'].map((m) => ({ m, v: readJSON(path.join(ENGINE, 'node_modules', m, 'package.json'), {}).version || null }));
   const chrome = fs.existsSync(path.join(ENGINE, 'node_modules', '.remotion')) || fs.existsSync(path.join(ENGINE, 'node_modules', '@remotion', 'compositor-win32-x64-msvc'));
   const items = [
     { key: 'node', label: 'Node.js 20+', ok: Number(nodeV.split('.')[0]) >= 20, value: `v${nodeV}` },
     { key: 'npm', label: 'Engine npm packages', ok: mods.every((x) => x.v), value: mods.map((x) => `${x.m} ${x.v || 'missing'}`).join(', ') },
-    { key: 'python', label: 'Python 3.10+ (engine venv)', ok: fs.existsSync(py), value: fs.existsSync(py) ? ver(py) : 'video-engine/.venv missing' },
+    { key: 'python', label: 'Python 3.12 (engine venv)', ok: !!pyst.version, value: pyst.version ? `Python ${pyst.version} ${pyst.arch}` : pyst.problem },
     { key: 'pypkgs', label: 'kokoro, faster-whisper, soundfile, numpy, scipy, pillow', ok: Object.values(pkgs).length === 6 && Object.values(pkgs).every(Boolean), value: Object.entries(pkgs).map(([k, v]) => `${k} ${v ? '✓' : '✕'}`).join(', ') || 'not checked' },
     { key: 'ffmpeg', label: 'FFmpeg', ok: !!ver('ffmpeg', ['-version']), value: (ver('ffmpeg', ['-version']) || 'not found').split(' Copyright')[0] },
     { key: 'gl', label: 'Rendering', ok: true, value: 'GPU via ANGLE (--gl=angle, measured 3.6 min for 1260 frames at 1080x1920 on this PC); software GL --gl=swangle as fallback. Speed depends on CPU, GPU, RAM and resolution.' },
@@ -141,6 +143,14 @@ route('POST', /^\/api\/engine\/produce$/, async (req) => {
   if (b.writeStory) { try { writer = await startStoryWriter(np.id, 'generate', b.via || 'auto', req.user?.id || null); } catch (e) { writerError = e.message; } }
   return { project: getProject(np.id), writer, writerError };
 });
+// Python of the video engine: real checks, repair with uv, missing packages, a real voice test, the log
+const pyAdmin = (req) => { if (req.user && !['owner', 'admin'].includes(req.user.role)) throw httpErr(403, 'Only the owner or an admin can see or change the engine Python.'); };
+route('GET', /^\/api\/engine\/python$/, (req) => { pyAdmin(req); return checkPython(); });
+route('POST', /^\/api\/engine\/python\/detect$/, (req) => { pyAdmin(req); return checkPython(true); });
+route('POST', /^\/api\/engine\/python\/repair$/, async (req) => { pyAdmin(req); return repairPython(); });
+route('POST', /^\/api\/engine\/python\/install$/, async (req) => { pyAdmin(req); const st = checkPython(true); if (!st.version) throw httpErr(409, st.problem); const r = await installMissing(st.missingPackages || []); return { ...r, status: checkPython(true) }; });
+route('POST', /^\/api\/engine\/python\/test-voice$/, async (req) => { pyAdmin(req); return testVoice(); });
+route('GET', /^\/api\/engine\/python\/logs$/, (req) => { pyAdmin(req); return { log: pythonLog() }; });
 route('GET', /^\/api\/engine\/settings$/, async () => ({ settings: engineSettings(), skills: verifyRequiredSkills(), claude: claudeCli() }));
 route('PUT', /^\/api\/engine\/settings$/, async (req) => engineSettings() && saveEngineSettings(await json(req)));
 route('POST', /^\/api\/video-projects\/([\w-]+)\/write-story$/, async (req, m) => { const b = await json(req); getProject(m[1]); return startStoryWriter(m[1], ['generate', 'rewrite', 'fit', 'hook', 'dialogue', 'scenes'].includes(b.action) ? b.action : 'generate', ['auto', 'claude-code', ...Object.keys(TEXT_PROVIDERS)].includes(b.via) ? b.via : 'auto', req.user?.id || null); });

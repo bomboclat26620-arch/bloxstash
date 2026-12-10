@@ -66,10 +66,14 @@ async function runJob({ job, project, library }) {
   }
   log(`${job.kind} for "${project.title}" (local project ${localId})`);
   // crash recovery: if this PC is still rendering (or was interrupted) for this project, follow or resume that job
-  const cur = (await worker('GET', `/api/video-projects/${localId}`)).job;
+  const lp = await worker('GET', `/api/video-projects/${localId}`), cur = lp.job;
   const kindSteps = job.kind === 'preview' ? 'stills' : 'qa';
-  const adopt = cur && cur.steps?.includes(kindSteps) && (['queued', 'running', 'interrupted', 'paused'].includes(cur.state) || (cur.state === 'done' && job.attempts > 0)) ? cur : null; // a retried job whose render already finished is uploaded, not rendered again
-  if (adopt && ['interrupted', 'paused'].includes(adopt.state)) await worker('POST', `/api/video-jobs/${adopt.id}/resume`);
+  // Retry Failed Stage: a failed job of the same kind continues from the step that failed (finished steps are kept),
+  // but only while the story is unchanged; an edited story starts the stage again with the new text
+  const sameStory = String(lp.script || '').trim() === String(project.script || '').trim();
+  let adopt = cur && cur.steps?.includes(kindSteps) && (['queued', 'running', 'interrupted', 'paused'].includes(cur.state) || (cur.state === 'failed' && sameStory) || (cur.state === 'done' && job.attempts > 0)) ? cur : null; // a retried job whose render already finished is uploaded, not rendered again
+  // a job that cannot be resumed is started fresh instead (the website's job must never hang waiting for it)
+  if (adopt && ['interrupted', 'paused', 'failed'].includes(adopt.state)) { try { await worker('POST', `/api/video-jobs/${adopt.id}/resume`); } catch (e) { log(`could not resume local job ${adopt.id} (${e.message}); starting the stage fresh`); adopt = null; } }
   if (adopt) log(`reattaching to local job ${adopt.id} (${adopt.state})`);
   const fail = async (stage, message) => { const p = readJSON(path.join(projectDir(localId), 'project.json'), {}); await hub('/agent/fail', { jobId: job.id, stage, error: message, durationCheck: p.durationCheck }); log('failed:', message); };
   try {

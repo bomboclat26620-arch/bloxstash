@@ -19,7 +19,8 @@ import { DURATION, framesFor, checkSeconds, fitAdvice, clampTarget, DurationErro
 
 // GPU path on this PC (ANGLE); a server without a GPU renders with SwiftShader (software WebGL), set by RENDER_GL
 const DEFAULT_GL = process.env.RENDER_GL || (process.platform === 'win32' ? 'angle' : 'swangle');
-export const PY = process.platform === 'win32' ? path.join(ENGINE, '.venv', 'Scripts', 'python.exe') : path.join(ENGINE, '.venv', 'bin', 'python'); // Windows PC or Linux server
+export { PY } from './python.js'; // one engine Python for every step (see python.js)
+import { PY, requirePython } from './python.js';
 const SKILL = path.join(ROOT, '.claude', 'skills', 'roblox-reels', 'scripts');
 const PYDIR = path.join(ROOT, 'local-worker', 'py');
 const REMOTION = path.join(ENGINE, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
@@ -95,6 +96,9 @@ function pump() {
 }
 
 export function control(id, action) {
+  // a failed or paused job from before a worker restart is read back from its project's jobs.json, so Resume / Retry
+  // Failed Stage continue it from the step that failed instead of starting the stage over
+  if (!jobs.has(id) && action === 'resume') { let saved = null; try { saved = getJob(id); } catch { /* reported below */ } if (saved && ['failed', 'paused', 'interrupted'].includes(saved.state)) jobs.set(id, saved); }
   const job = jobs.get(id);
   if (!job) throw httpErr(404, 'job not running in this worker session');
   if (action === 'cancel' || action === 'pause') {
@@ -150,6 +154,7 @@ async function run(job) {
   updateRecord(job.projectId, (r) => { markLoaded(r, verify); r.template = 'video-engine/templates/bloxstash-town'; r.jobs = [...(r.jobs || []).filter((j) => j.id !== job.id), { id: job.id, steps: job.steps, state: 'running', at: now() }].slice(-20); });
   job.scripts = [];
   try {
+    await requirePython(); // runs the interpreter for real; a missing base Python is reinstalled once, or the job stops with the reason
     if (!verify.ok) throw new Error(`a selected skill or the renderer is not usable: ${verify.skills.filter((x) => !x.ok).map((x) => `${x.name} (${x.problems.join(', ')})`).join('; ')}. Repair it on the Skills page.`);
     for (const s of job.steps) {
       const p = getProject(job.projectId);
