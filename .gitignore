@@ -49,3 +49,4 @@ video-engine/.test-render-*/
 .claude/skills-disabled/
 video-engine/skills-pending.json
 video-engine/voice-test/
+video-engine/trash/
