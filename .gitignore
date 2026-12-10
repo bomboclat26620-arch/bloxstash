@@ -48,3 +48,4 @@ video-engine/music/
 video-engine/.test-render-*/
 .claude/skills-disabled/
 video-engine/skills-pending.json
+video-engine/voice-test/
