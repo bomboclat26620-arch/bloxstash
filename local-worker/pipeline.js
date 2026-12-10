@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { ROOT, ENGINE, TEMPLATE, projectDir, getProject, saveProject, library, scriptLines, now, newId, readJSON, writeJSON, httpErr } from './projects.js';
+import { ROOT, ENGINE, TEMPLATE, projectDir, getProject, saveProject, library, saveLibrary, scriptLines, now, newId, readJSON, writeJSON, httpErr } from './projects.js';
 import { planVideo } from './planner.js';
+import { resolveWorld } from './environment-plan.js';
+import { checkCast, ensureBackgrounds } from './characters.js';
 import { registerVersion } from './downloads.js';
 import { analyze as analyzeThumbnail } from './thumbnail.js';
 import { musicProfile, musicFilePath, cleanMusic } from './music.js';
@@ -282,11 +284,17 @@ const STEP_FN = {
     const words = readJSON(path.join(dir, 'story', 'voice', 'words.json'), null);
     const seconds = ffprobeDuration(path.join(dir, 'story', 'voice', 'voice_t.wav'));
     const cast = p.castIds.map((id) => lib.characters.find((c) => c.id === id)).filter(Boolean);
-    const world = lib.worlds.find((x) => x.id === p.worldId);
+    const problems = checkCast(p.castIds, lib);
+    if (problems.length) throw new Error(`Cast not allowed: ${problems.join('; ')}.`);
+    // background people: saved once in the library with their own IDs and looks, reused by every later video
+    const bg = ensureBackgrounds(lib, 12);
+    if (bg.changed) saveLibrary({ ...lib, characters: lib.characters });
+    const { world, environmentPlan } = resolveWorld(p, lib, p.script);
+    if (environmentPlan) writeJSON(path.join(dir, 'story', 'environment-plan.json'), environmentPlan);
     const pre = PRESETS[p.output.preset];
     syncEngine(dir); // keep the project's engine code in step with the template (per-video data lives only in plan.json)
     if (!checkSeconds(framesFor(seconds) / DURATION.fps).ok) throw new Error(`Narration gives ${(framesFor(seconds) / DURATION.fps).toFixed(2)} s, outside ${DURATION.min}-${DURATION.max} s: regenerate the voice.`);
-    const { plan, report } = planVideo({ title: p.title, lines: scriptLines(p), words, cast, world, fps: p.output.fps, width: 1080, height: 1920, voiceSeconds: seconds, library: lib.characters, style: cleanStyle(p.style || savedStyle()), charStyle: characterStyle() });
+    const { plan, report } = planVideo({ title: p.title, lines: scriptLines(p), words, cast, world, backgrounds: bg.list, fps: p.output.fps, width: 1080, height: 1920, voiceSeconds: seconds, library: lib.characters, style: cleanStyle(p.style || savedStyle()), charStyle: characterStyle() });
     log(job, `style: ${JSON.stringify(plan.style)}`);
     writeJSON(path.join(dir, 'src', 'bx', 'plan.json'), plan);
     log(job, `plan: ${report.shots} shots, mean ${report.meanShotSeconds}s, ${report.totalFrames} frames (${pre.w}x${pre.h} output)`);

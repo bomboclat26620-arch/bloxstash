@@ -282,8 +282,17 @@ export class World {
       R.add(new THREE.HemisphereLight("#ffffff", "#e8d2b4", 0.25)); // a little more skin and cloth fill than the toon ramp needed
     }
     const gm = STYLE.material === "toon" ? new THREE.MeshToonMaterial({ map: groundTex(W.ground), gradientMap: RAMP }) : new THREE.MeshStandardMaterial({ map: groundTex(W.ground), roughness: 0.92, metalness: 0 });
+    if (W.layout === "block") {
+      // story world on one floating block: a grass top over a dirt slab, edges visible, nothing else under the sky
+      const B = W.block || { width: 14, depth: 14, thickness: 2.4 };
+      const dirt = toon("#7a5230", 0, 0.9), grass = new THREE.MeshStandardMaterial({ map: groundTex("grass"), roughness: 0.92, metalness: 0 });
+      const slab = new THREE.Group(); slab.name = "floating-block"; R.add(slab);
+      const side = new THREE.Mesh(new THREE.BoxGeometry(B.width, B.thickness, B.depth), dirt); side.position.y = -B.thickness / 2; side.castShadow = true; side.receiveShadow = true; slab.add(side);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(B.width + 0.2, 0.35, B.depth + 0.2), grass); top.position.y = 0.17; top.receiveShadow = true; slab.add(top);
+    } else {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), gm);
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; R.add(ground);
+    }
     if (W.layout === "street") {
       // paved sidewalk in front of the shops, asphalt road with lane marks (camera side stays open)
       cobbles(R, -62, 62, -16.6, -10.2, 5);
@@ -293,7 +302,7 @@ export class World {
     }
     W.buildings.forEach((b) => building(R, b));
     // backdrop ring: simple houses all around the town, so no camera ever looks past the town at a bare plain
-    if (STYLE.complexity !== "low") {
+    if (STYLE.complexity !== "low" && W.layout !== "block") {
       const walls = ["#f3b48c", "#e08e6d", "#ecc9a0", "#f6d5b2", "#d98a6c"], roofs = ["#3c4a6b", "#2f3a56", "#6b4a3a"];
       for (let i = 0; i < 28; i++) {
         const a = (i / 28) * Math.PI * 2, r = 74 + (i % 3) * 6;

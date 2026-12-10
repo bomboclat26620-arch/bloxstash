@@ -3,6 +3,21 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.11.0 - 2026-12-10
+- Story-based environments: each new video reads its approved story and picks its world (one floating block, school,
+  house, town or city). Several places in one story get one environment each and a return home reuses the first one.
+  Current limit: one world per video (a story that moves between places uses its main place).
+- The floating block is a real 3D slab (grass top, dirt sides, sky around it); people stand on it; no city or town props.
+- Story props: the existing prop list (phone, umbrella, book, door, table, chair, backpack, food, key and more) is built in 3D.
+- Story creatures: a giant monster, dragon, slime, ghost or alien is added only when the story names one; one creature ID
+  per kind for the whole story; a giant creature is taller than the house. Creature shapes are procedural 3D geometry.
+- Background people are saved in the character library with permanent IDs and their own look; they come back unchanged.
+  Role rules: a character marked background-only cannot be cast as main or side.
+- Connect AI: 14 more OpenAI-compatible providers (DeepSeek, OpenRouter, Mistral, Cerebras, Together AI, Fireworks, xAI,
+  Perplexity, NVIDIA NIM, GitHub Models, Ollama, LM Studio, FreeLLMAPI gateway, custom OpenAI-compatible endpoint).
+- Fixes: a second worker that could not start no longer marks the running render as interrupted; a timed-out health check
+  no longer starts a second worker; a Windows file-lock on a save is retried.
+
 ## v1.10.0 - 2026-12-10
 - Smart AI provider switching (website and PC), in one shared router: choose a primary provider, order, which ones may
   be used as fallback, which are free for you, and limits. Switching is OFF until you turn it on, and a provider that

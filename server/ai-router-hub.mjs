@@ -2,6 +2,7 @@
 // without secrets, workspace limits set by the owner, and who may use the third-party gateway.
 // The gateway belongs to the owner. Admins get it only when the owner grants it; nobody else ever sees it.
 import crypto from 'node:crypto';
+import { OPENAI_COMPATIBLE } from '../local-worker/ai-providers.js';
 import { route, plan, classify, cleanPrefs, blockedUntil, statusLabel, DEFAULT_PREFS } from '../local-worker/ai-router-core.js';
 
 export const ROUTER_SCHEMA = `
@@ -12,7 +13,7 @@ CREATE INDEX IF NOT EXISTS ai_log_user ON ai_log(user_id, at)`;
 
 const err = (code, message) => Object.assign(new Error(message), { code });
 const now = () => new Date().toISOString();
-export const NORMAL = ['openai', 'groq', 'gemini', 'anthropic'];
+export const NORMAL = [...Object.keys(OPENAI_COMPATIBLE), 'gemini', 'anthropic'];
 
 export function makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor, names, callProvider, gwHub, isOwner }) {
   // ---- gateway permission (checked on every call, so a revoke takes effect at once)

@@ -58,7 +58,7 @@ let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
 let gwHub, router;
-const AI_NAMES = { openai: 'OpenAI', groq: 'Groq', gemini: 'Google Gemini', anthropic: 'Anthropic API', gateway: 'Third-Party Gateway' };
+const AI_NAMES = { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, v.name])), gateway: 'Third-Party Gateway' };
 let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null, schemaHash = null, schemaFresh = false;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
@@ -574,7 +574,7 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/router/management' && m === 'GET') return send(res, 200, await router.management(u));
   if (p === '/api/router/management' && m === 'PUT') { const b = await body(req); const r = await router.saveManagement(u, b); await auth.log(u.id, 'ai.workspace-settings', Object.keys(b).join(','), ipOf(req)); return send(res, 200, r); }
   if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).filter(([k]) => k !== 'gateway').map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|deepseek|openrouter|mistral|cerebras|together|fireworks|xai|perplexity|nvidia|github|ollama|lmstudio|freellmapi|customai|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {
       const b = await body(req); const cur = await db.one('SELECT * FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]);
@@ -588,7 +588,7 @@ async function apiRoutes(req, res, url, u) {
     }
     if (m === 'DELETE') { await db.q('DELETE FROM user_keys WHERE user_id=$1 AND provider=$2', [u.id, x[1]]); return send(res, 200, { keys: await keysView(u) }); }
   }
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic)\/models$/)) && m === 'GET') {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|deepseek|openrouter|mistral|cerebras|together|fireworks|xai|perplexity|nvidia|github|ollama|lmstudio|freellmapi|customai|gemini|anthropic)\/models$/)) && m === 'GET') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     try { return send(res, 200, { models: (await listModels(x[1], null, k.key)).filter((mm) => mm.chat !== false).slice(0, 200) }); } catch (e) { throw err(502, e.message); }
   }

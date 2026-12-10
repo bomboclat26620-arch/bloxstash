@@ -9,7 +9,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { toon, surface, canvasTex, smooth } from "./kit";
 import type { Char } from "./chars";
 
-export type PlanObject = { id: string; kind: string; color: string; carry: "hand" | "table" | "back" | "world"; owner: string; home: [number, number, number] | null; appear: number | null; on?: string };
+export type PlanObject = { id: string; kind: string; color: string; carry: "hand" | "table" | "back" | "world"; owner: string; home: [number, number, number] | null; appear: number | null; on?: string; size?: number; label?: string };
 export type Interaction = { hand?: "R" | "L"; line?: number; who: string; obj: string; action: "pickup" | "putdown" | "hold" | "use" | "open" | "sit" | "point" | "wear"; use?: "phone" | "drink" | "eat" | "type" | "read"; from: number; to: number; place?: [number, number, number]; table?: string };
 
 const rb = (w: number, h: number, d: number, r = 0.03) => new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
@@ -17,7 +17,63 @@ const part = (g: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material,
 const shade = (hex: string, k: number) => "#" + new THREE.Color(hex).multiplyScalar(k).getHexString();
 
 /** one object, centred on its grip point (hand objects) or standing on y = 0 (world objects) */
+// Story creatures: one procedural model per kind, built at the size the story gives (plan.objects[].size). Every part is real
+// geometry; the same creature id always builds the same model, so it looks the same in every scene.
+const creatureMat = (c: string, k = 0.4) => toon(c, 0, k);
+const eyeMat = new THREE.MeshBasicMaterial({ color: "#ffe066" });
+export function buildCreature(o: PlanObject): THREE.Group {
+  const g = new THREE.Group(); g.name = o.id; g.userData.creature = true; g.userData.base = o.home ? [...o.home] : [0, 0, 0];
+  // the model is drawn in units where its full height is about 4: scale so the creature is o.size tall
+  const S = o.size || 3, c = o.color, dark = shade(c, 0.7), S_ = (x: number) => (x * S) / 4;
+  const box = (w: number, h: number, d: number, col: string, x: number, y: number, z: number) => part(g, rb(S_(w), S_(h), S_(d), S_(0.05)), creatureMat(col), S_(x), S_(y), S_(z));
+  const eye = (x: number, y: number, z: number, r = 0.07) => part(g, new THREE.SphereGeometry(S_(r), 12, 8), eyeMat, S_(x), S_(y), S_(z));
+  switch (o.kind) {
+    case "creature-giant-monster": {
+      box(0.9, 0.9, 0.6, c, 0, 2.45, 0);            // torso
+      box(0.9, 0.2, 0.6, dark, 0, 1.92, 0);          // belt of armour plates
+      box(0.62, 0.52, 0.56, c, 0, 3.22, 0);          // head
+      box(0.18, 0.08, 0.05, dark, -0.36, 3.56, 0.1); box(0.18, 0.08, 0.05, dark, 0.36, 3.56, 0.1); // brow ridges
+      eye(-0.16, 3.26, 0.3); eye(0.16, 3.26, 0.3);
+      for (const x of [-0.3, 0.3]) { box(0.22, 1.9, 0.22, c, x, 0.95, 0); box(0.26, 0.2, 0.34, dark, x, 0.1, 0.06); }   // legs from the ground up to the body, with feet on the ground
+      for (const x of [-0.62, 0.62]) box(0.24, 0.9, 0.24, c, x, 2.4, 0);                                              // arms
+      for (const x of [-0.36, 0.36]) { const h = part(g, new THREE.ConeGeometry(S_(0.1), S_(0.4), 8), creatureMat(dark, 0.6), S_(x), S_(3.9), 0); h.castShadow = true; }
+      break;
+    }
+    case "creature-dragon": {
+      part(g, new THREE.SphereGeometry(S_(0.5), 20, 14), creatureMat(c), 0, S_(0.9), 0).scale.set(1.0, 0.6, 1.5);  // body
+      part(g, new THREE.SphereGeometry(S_(0.26), 16, 12), creatureMat(c), 0, S_(1.4), S_(0.62));                 // neck and head
+      part(g, rb(S_(0.36), S_(0.26), S_(0.5), S_(0.06)), creatureMat(c), 0, S_(1.5), S_(0.95));                   // snout
+      eye(-0.12, 1.55, 0.78, 0.05); eye(0.12, 1.55, 0.78, 0.05);
+      for (let i = 0; i < 5; i++) part(g, new THREE.ConeGeometry(S_(0.22 - i * 0.03), S_(0.5), 10), creatureMat(dark), 0, S_(1.1 - i * 0.06), S_(-0.7 - i * 0.4)).rotation.x = Math.PI / 2; // tail
+      for (const x of [-1, 1]) { const w = new THREE.Shape(); w.moveTo(0, 0); w.lineTo(S_(1.3) * x, S_(0.6)); w.lineTo(S_(1.3) * x, S_(0.2)); w.lineTo(S_(0.3) * x, -S_(0.4)); w.lineTo(0, -S_(0.2));
+        const m = new THREE.Mesh(new THREE.ShapeGeometry(w), creatureMat(dark, 0.5)); m.position.set(0, S_(1.5), S_(-0.1)); m.rotation.x = -0.15; m.castShadow = true; g.add(m); }
+      for (const [x, z] of [[-0.3, 0.3], [0.3, 0.3], [-0.3, -0.3], [0.3, -0.3]]) part(g, new THREE.CylinderGeometry(S_(0.08), S_(0.1), S_(0.5), 8), creatureMat(dark), S_(x), S_(0.25), S_(z));
+      break;
+    }
+    case "creature-slime": {
+      part(g, new THREE.SphereGeometry(S_(0.6), 24, 16), new THREE.MeshStandardMaterial({ color: c, roughness: 0.25, metalness: 0, transparent: true, opacity: 0.85 }), 0, S_(0.5), 0).scale.set(1.2, 0.8, 1.2);
+      eye(-0.2, 0.7, 0.5, 0.09); eye(0.2, 0.7, 0.5, 0.09);
+      break;
+    }
+    case "creature-ghost": {
+      part(g, new THREE.SphereGeometry(S_(0.5), 20, 14), new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.25, transparent: true, opacity: 0.8, roughness: 0.6 }), 0, S_(1.5), 0);
+      part(g, new THREE.ConeGeometry(S_(0.5), S_(1.2), 16, 1, true), new THREE.MeshStandardMaterial({ color: c, transparent: true, opacity: 0.7, side: THREE.DoubleSide, roughness: 0.6 }), 0, S_(0.5), 0).rotation.x = Math.PI;
+      eye(-0.18, 1.6, 0.44); eye(0.18, 1.6, 0.44);
+      g.userData.base = [o.home?.[0] ?? 0, (o.home?.[1] ?? 0) + 1.2, o.home?.[2] ?? 0];
+      break;
+    }
+    case "creature-alien": {
+      part(g, new THREE.SphereGeometry(S_(0.42), 20, 14), creatureMat(c, 0.3), 0, S_(1.9), 0);
+      part(g, new THREE.CylinderGeometry(S_(0.1), S_(0.14), S_(1.1), 10), creatureMat(dark), 0, S_(0.9), 0);
+      for (const x of [-0.2, 0.2]) part(g, new THREE.SphereGeometry(S_(0.13), 12, 8), new THREE.MeshBasicMaterial({ color: "#111111" }), S_(x), S_(1.95), S_(0.34)).scale.set(1, 1.6, 0.6);
+      break;
+    }
+    default: break;
+  }
+  return g;
+}
 export function buildObject(o: PlanObject): THREE.Group {
+  if (o.kind.startsWith("creature-")) return buildCreature(o);
   const g = new THREE.Group(); g.name = o.id;
   const c = o.color, dark = shade(c, 0.6);
   switch (o.kind) {
@@ -143,6 +199,8 @@ export class StoryObjects {
   }
   /** after the director posed the characters: objects to their places, actors to the pose their action needs */
   update(f: number, cast: Record<string, Char>) {
+    // creatures breathe and sway in place (a gentle idle, never a walk they cannot do)
+    for (const [id, g] of Object.entries(this.groups)) if (g.userData.creature) { const b = g.userData.base as number[], S = this.objs[id].size || 3; g.position.set(b[0], b[1] + Math.sin(f * 0.11) * 0.04 * S, b[2]); g.rotation.y = Math.sin(f * 0.05) * 0.15; }
     // 1 actor poses (only inside planned interaction windows; carrying keeps the right arm in front)
     for (const [who, list] of Object.entries(this.byWho)) {
       const c = cast[who]; if (!c) continue;

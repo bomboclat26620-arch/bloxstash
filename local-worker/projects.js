@@ -18,7 +18,15 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 // a file that does not exist gives the default at once; a file being replaced (Windows sharing violation, or caught
 // between writes) is read again a few times, so a save in progress never looks like a missing project
 export const readJSON = (f, d) => { for (let i = 0; i < 6; i++) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code === 'ENOENT' || e.code === 'EISDIR') return d; if (i < 5) pause(15 * (i + 1)); } } return d; };
-export const writeJSON = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(v, null, 1)); fs.renameSync(f + '.tmp', f); };
+// Windows can refuse the rename for a moment (a file still open by a scanner or a reader): retry briefly, then fail loudly
+export const writeJSON = (f, v) => {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f + '.tmp', JSON.stringify(v, null, 1));
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(f + '.tmp', f); return; }
+    catch (e) { if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || i >= 7) throw e; pause(30 * (i + 1)); }
+  }
+};
 export const str = (v, max = 4000) => String(v ?? '').slice(0, max);
 export function httpErr(code, msg) { const e = new Error(msg); e.code = code; return e; }
 
@@ -121,7 +129,7 @@ export function createProject(b) {
     title: str(b.title, 120) || 'Untitled story', premise: str(b.premise, 4000), tone: str(b.tone, 40) || 'Rule world with a twist',
     language: str(b.language, 40) || 'English', targetSeconds: clampTarget(b.targetSeconds),
     castIds: (Array.isArray(b.castIds) && b.castIds.length ? b.castIds : ['milo', 'nova']).filter((x) => lib.characters.some((c) => c.id === x)).slice(0, 6),
-    worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0].id,
+    worldId: b.worldId === 'auto' || !b.worldId ? 'auto' : lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0].id,
     script: str(b.script, 8000), scriptVersions: [],
     voice: { engine: 'kokoro', voice: 'am_puck', speed: 1.3, ...(b.voice || {}) },
     output: { preset: b.preset === '1440x2560' ? '1440x2560' : '1080x1920', fps: 30 },

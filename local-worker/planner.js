@@ -4,6 +4,7 @@
 // the opener (<= 3.2 s), every hold creeps, a character big and readable in the first second, faces toward the camera,
 // over-the-shoulder for dialogue, stickers land on the word, big expressions only at turning points, flip-kick on impacts.
 
+import { creatureHome } from './creatures.js';
 import { planInteractions, crowdActions, motionPlan, ACTION_POSES, subjectOf, lineHasInteraction } from './interactions.js';
 const NUMBERS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, thousand: 1000, million: 1000000 };
 const norm = (w) => String(w).toLowerCase().replace(/[^a-z0-9']/g, '');
@@ -75,7 +76,7 @@ function phrases(words) {
   return merged;
 }
 
-export function planVideo({ title, lines, words, cast, world, fps = 30, width = 1080, height = 1920, voiceSeconds, extras = 12, library = [], style = null, charStyle = { defaultArchetype: 'story' } }) {
+export function planVideo({ title, lines, words, cast, world, fps = 30, width = 1080, height = 1920, voiceSeconds, extras = 12, library = [], style = null, charStyle = { defaultArchetype: 'story' }, backgrounds = [] }) {
   if (!words?.length) throw new Error('No word times: generate the voice and word timing first.');
   if (!cast?.length) throw new Error('No cast: add at least a hero.');
   const F = (s) => Math.max(0, Math.round(s * fps));
@@ -85,6 +86,9 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
   const others = cast.filter((c) => c !== hero && c !== friend);
   const spot = world.spots || { hero: [0, -4], friend: [4, -3.2], crowd: [0, -10] };
   const H = spot.hero, P = spot.friend;
+  // a floating block is small: at most two people, standing on it (no crowd walking in the sky)
+  const onBlock = world.plan?.layout === "block";
+  if (onBlock) extras = Math.min(extras, 2);
   const castPlan = [
     { id: hero.id, name: hero.name, role: 'hero', look: hero.look, home: H },
     ...(friend ? [{ id: friend.id, name: friend.name, role: 'friend', look: friend.look, home: P }] : []),
@@ -126,10 +130,10 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
   };
   for (let i = 0; i < extras; i++) {
     const a = ((200 + (i * 140) / Math.max(1, extras - 1)) * Math.PI) / 180;
-    const r = 9 + (i % 3) * 1.6;
+    const r = onBlock ? 3.2 + (i % 2) * 0.8 : 9 + (i % 3) * 1.6;
     const at = [H[0] + Math.cos(a) * r, H[1] - 2 + Math.sin(a) * r * 0.8];
     ex.push({
-      look: extrasLook(i),
+      look: backgrounds[i]?.look || extrasLook(i), bg: backgrounds[i]?.id || null,
       at, faceTo: [H[0], H[1]], loop: 0, seed: i * 7.3 + 1, /* stationary background (V3 motion policy) */ expr: ['neutral', 'smile', 'bored', 'suspicious'][i % 4],
     });
   }
@@ -380,15 +384,35 @@ export function planVideo({ title, lines, words, cast, world, fps = 30, width = 
     benches: world.plan.benches.filter(([x, z]) => (blocks(x, z, 1.8) ? (archived.push(`bench ${x},${z}`), false) : true)) };
   // townspeople standing in a camera line step aside (they are moved, not removed)
   ex.forEach((e) => { if (!e.loop && blocks(e.at[0], e.at[1], 1.3)) { e.at = [e.at[0] * 1.25, e.at[1] - 2]; archived.push('extra moved'); } });
+  // ---- creature reveal: the first time the story names a creature, a wide shot frames it, so it is on screen (a creature
+  // that is never framed would be invisible to the viewer). The shot is short; the story's shots continue after it.
+  const CREATURE_WORD = { 'giant-monster': /^(monster|creature|beast)s?$/i, dragon: /^dragons?$/i, slime: /^slimes?$/i, ghost: /^(ghost|spirit|figure)s?$/i, alien: /^(aliens?|ufo)$/i };
+  for (const c of world.creatures || []) {
+    const re = CREATURE_WORD[c.kind]; if (!re) continue;
+    const wi = words.findIndex((w) => re.test(String(w.w || '').replace(/[^A-Za-z]/g, '')));
+    if (wi < 0) continue;
+    const a = Math.min(totalFrames - 2, F(words[wi].s) + Math.round(fps * 0.3));
+    const h = c.home ?? creatureHome(world.plan, (world.creatures || []).indexOf(c));
+    const cz = h[2], cx = h[0], size = c.size || 3;
+    const k = { p: [cx * 0.5, Math.max(3.2, size * 0.55), cz + Math.max(12, size * 2.6)], l: [cx, size * 0.5, cz], fov: 46 };
+    // the reveal holds for its whole length: shots that would start inside it are dropped (their lines keep playing)
+    const end = a + Math.round(fps * 2.2);
+    for (let i = shots.length - 1; i >= 0; i--) if (shots[i].a > a && shots[i].a < end) shots.splice(i, 1);
+    const idx = shots.findIndex((x, i) => x.a <= a && (i + 1 >= shots.length || shots[i + 1].a > a));
+    const reveal = { a, name: 'creature-' + c.kind, why: 'the story names this creature: frame it', subject: c.id, keys: [{ f: a, ...k }, { f: Math.min(totalFrames - 1, end), ...k, p: [k.p[0], k.p[1], k.p[2] - 1.5] }], creep: 0.0015, words: '' };
+    if (idx >= 0) shots.splice(idx + 1, 0, reveal); else shots.unshift(reveal);
+  }
   // ---- V3: story objects + interactions (what is held / used and when) and the explicit movement plan
   const io = planInteractions({ lines, words, castPlan, hero, F, totalFrames });
+  // story creatures: one model per kind, standing in the environment at a fixed place (continuity across scenes)
+  const creatureObjects = (world.creatures || []).map((c, i) => ({ id: c.id, kind: 'creature-' + c.kind, color: c.color, carry: 'world', owner: '', home: creatureHome(world.plan, i), appear: null, size: c.size, label: c.label }));
   const crowd = crowdActions({ lines, words, F, totalFrames });
   const motion = motionPlan({ castPlan, extras: ex, beats, interactions: io.interactions, crowd, hero, friend, totalFrames });
   return {
     plan: {
       version: 1, title, fps, totalFrames, width, height,
       world: worldPlan, cast: castPlan, extras: ex, shots, beats, stickers, kicks, flash, quiet, props, looks,
-      objects: io.objects, interactions: io.interactions, crowd, motion,
+      objects: [...io.objects, ...creatureObjects], interactions: io.interactions, crowd, motion,
       ...(style ? { style } : {}),
     },
     report: {

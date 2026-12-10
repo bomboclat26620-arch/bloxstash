@@ -11,15 +11,35 @@ import { now } from './projects.js';
 import * as anth from './anthropic-provider.js';
 import { gatewayChat, testGateway, listGatewayModels } from './gateway.js';
 
-export const TEXT_PROVIDERS = {
+// OpenAI-compatible providers: one request format (POST {base}/chat/completions, Bearer key). Each one is a real
+// adapter entry here; the base URL and default model are the provider's documented defaults. A local server (Ollama,
+// LM Studio) or a self-hosted FreeLLMAPI needs a URL the worker can reach: a cloud server cannot reach a private PC.
+export const OPENAI_COMPATIBLE = {
   openai: { name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   groq: { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+  deepseek: { name: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  openrouter: { name: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openrouter/auto' },
+  mistral: { name: 'Mistral AI', base: 'https://api.mistral.ai/v1', model: 'mistral-small-latest' },
+  cerebras: { name: 'Cerebras', base: 'https://api.cerebras.ai/v1', model: 'llama3.1-8b' },
+  together: { name: 'Together AI', base: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
+  fireworks: { name: 'Fireworks AI', base: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/llama-v3p1-8b-instruct' },
+  xai: { name: 'xAI', base: 'https://api.x.ai/v1', model: 'grok-2-latest' },
+  perplexity: { name: 'Perplexity', base: 'https://api.perplexity.ai', model: 'sonar' },
+  nvidia: { name: 'NVIDIA NIM', base: 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.1-8b-instruct' },
+  github: { name: 'GitHub Models', base: 'https://models.github.ai/inference', model: 'openai/gpt-4o-mini' },
+  ollama: { name: 'Ollama (local server)', base: 'http://127.0.0.1:11434/v1', model: 'llama3.2', local: true },
+  lmstudio: { name: 'LM Studio (local server)', base: 'http://127.0.0.1:1234/v1', model: 'local-model', local: true },
+  freellmapi: { name: 'FreeLLMAPI gateway', base: 'http://127.0.0.1:3001/v1', model: 'auto', local: true },
+  customai: { name: 'Custom OpenAI-compatible', base: '', model: '', custom: true },
+};
+export const TEXT_PROVIDERS = {
+  ...OPENAI_COMPATIBLE,
   gemini: { name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
   anthropic: { name: 'Anthropic API', base: 'https://api.anthropic.com', model: anth.ANTHROPIC.model },
   // third-party inference gateway (gateway.js): its own URL, protocol and key; base/model come from its settings
   gateway: { name: 'Third-party gateway', base: null, model: '' },
 };
-export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube', 'instagram', 'tiktok', 'gateway'];
+export const ALL_PROVIDERS = [...Object.keys(OPENAI_COMPATIBLE), 'gemini', 'anthropic', 'elevenlabs', 'youtube', 'instagram', 'tiktok', 'gateway'];
 export const DEFAULT_DAILY_LIMIT = 100; // requests per provider per day (changeable in Connect AI); protects paid keys
 
 // SDK errors -> ProviderError with the same kinds and wording as the fetch-based providers

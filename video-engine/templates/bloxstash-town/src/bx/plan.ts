@@ -19,7 +19,7 @@ export type PlanSticker = { text: string; color: string; size: number; at: numbe
 export type CastMember = { id: string; name: string; role: string; look: Look; home: [number, number] };
 export type Building = { x: number; z: number; w: number; h: number; d: number; wall: string; roof: string; face: number; sign?: [string, string, string]; kind?: "hall" | "house" | "shop" | "apartment" | "school"; base?: string; awning?: string };
 export type WorldPlan = {
-  id: string; name: string; layout: "square" | "street";
+  id: string; name: string; layout: "square" | "street" | "block"; block?: { width: number; depth: number; thickness: number };
   sky: [string, string]; ground: "cobble" | "asphalt" | "grass";
   buildings: Building[]; trees: [number, number][]; lamps: [number, number][]; benches: [number, number, number][];
   sun?: { color: string; intensity: number; pos: V3 }; hemi?: number;

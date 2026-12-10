@@ -85,7 +85,9 @@ function makeSupervisor() {
       if (!S.child) S.managed = false;
     } else {
       S.health = null; S.error = S.gaveUp ? S.error : r.error;
-      if (!S.child && !S.gaveUp && S.state !== 'stopped') spawnWorker('no worker answered: ' + r.error);
+      // only when nothing listens on the port: a worker that is busy (a long render step) answers late, and starting
+      // a second one would fight it for the port and interrupt its jobs
+      if (!S.child && !S.gaveUp && S.state !== 'stopped' && /ECONNREFUSED|refused|nothing is listening/i.test(String(r.error || ''))) spawnWorker('no worker answered: ' + r.error);
       else if (S.child && Date.now() - S.startedAt > 60000) S.state = 'unresponsive';
     }
     return S;

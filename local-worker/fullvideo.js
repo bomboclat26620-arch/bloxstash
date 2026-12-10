@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getProject, saveProject, library, projectDir, scriptLines, now, httpErr } from './projects.js';
 import { createJob, getJob, control, jobLog } from './pipeline.js';
+import { resolveWorld } from './environment-plan.js';
 import { startStoryWriter, storyStatus } from './story-writer.js';
 import { listDownloads } from './downloads.js';
 import { listProjects } from './projects.js';
@@ -127,9 +128,9 @@ async function run(id, { via, from, ns }) {
 
     // ---- 3 world
     setStage(id, 'world', 'running');
-    const world = lib.worlds.find((w) => w.id === p.worldId) || lib.worlds[0];
+    const { world, environmentPlan } = resolveWorld(p, lib, p.script);
     if (!world) return fail(id, 'world', 'There is no world in your library. Create one on the Worlds page.');
-    if (world.id !== p.worldId) { p.worldId = world.id; saveProject(p); }
+    if (environmentPlan) { p.environmentPlan = environmentPlan; saveProject(p); }
     p = getProject(id);
     // music: the project's own choice (default NO); one click never asks, it uses what Video Maker shows
     if (p.music && !p.music.decided) { p.music = cleanMusic({ ...p.music, decided: true }, p.music); saveProject(p); }

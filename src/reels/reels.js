@@ -357,7 +357,7 @@ function newProjectHTML() {
   <label class="field"><span>Format</span><select id="np-format"><option value="town">Roblox In This Town</option><option value="world" ${d.format === 'world' ? 'selected' : ''}>Roblox In This World</option></select></label>
   <label class="field"><span>Story name</span><input id="np-title" placeholder="Everyone Is Rich Except Me" value="${esc(d.title || '')}"></label>
   <label class="field"><span>Premise (your idea; it is never replaced)</span><textarea id="np-premise" rows="4" placeholder="In this town, nobody can lie…">${esc(d.premise || '')}</textarea></label>
-  <label class="field"><span>World</span><select id="np-world">${opt(V.lib.worlds.map((w) => [w.id, w.name]), V.lib.worlds[0]?.id)}</select></label>
+  <label class="field"><span>World</span><select id="np-world">${opt([['auto', 'Automatic from the story (recommended)'], ...V.lib.worlds.map((w) => [w.id, w.name])], 'auto')}</select></label>
   <label class="field"><span>Main character</span><select id="np-hero">${opt(V.lib.characters.map((c) => [c.id, c.name]), 'milo')}</select></label>
   <label class="field"><span>Supporting character</span><select id="np-friend">${opt([['', '— none —'], ...V.lib.characters.map((c) => [c.id, c.name])], 'nova')}</select></label>
   <div class="field-pair"><label class="field"><span>Length (rule: 50-60 s)</span><select id="np-len">${opt(LENGTHS.map((n) => [n, n + ' seconds']), 55)}</select></label>
@@ -741,7 +741,7 @@ function rightHTML() {
     ${w.plan.buildings.filter((b) => b.sign).map((b, i) => `<label class="field"><span>Sign ${i + 1}</span><input data-sign="${i}" value="${esc(b.sign[0])}"></label>`).join('')}
     <button class="btn tiny" data-a="saveworld">Save world</button>`;
   }
-  if (V.p && V.plan) return `<h4>Project</h4><dl class="vm-props"><dt>World</dt><dd>${esc(V.lib.worlds.find((w) => w.id === V.p.worldId)?.name)}</dd><dt>Cast</dt><dd>${V.p.castIds.map(esc).join(', ')}</dd><dt>Shots</dt><dd>${V.plan.shots.length} (mean ${V.p.stages?.plan?.meanShotSeconds}s)</dd><dt>Frames</dt><dd>${V.plan.totalFrames} at ${V.plan.fps} fps</dd><dt>Output</dt><dd>${esc(V.p.output.preset)}</dd></dl><p class="fine">Select a shot, a character or a world to edit its properties.</p>`;
+  if (V.p && V.plan) return `<h4>Project</h4><dl class="vm-props"><dt>World</dt><dd>${V.p.worldId === "auto" ? "Automatic from the story" : esc(V.lib.worlds.find((w) => w.id === V.p.worldId)?.name || "")}</dd><dt>Cast</dt><dd>${V.p.castIds.map(esc).join(', ')}</dd><dt>Shots</dt><dd>${V.plan.shots.length} (mean ${V.p.stages?.plan?.meanShotSeconds}s)</dd><dt>Frames</dt><dd>${V.plan.totalFrames} at ${V.plan.fps} fps</dd><dt>Output</dt><dd>${esc(V.p.output.preset)}</dd></dl><p class="fine">Select a shot, a character or a world to edit its properties.</p>`;
   return '<p class="fine">Select a shot, character or world.</p>';
 }
 

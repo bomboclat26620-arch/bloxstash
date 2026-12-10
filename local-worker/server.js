@@ -24,7 +24,7 @@ import { GET_KEY } from './data-apis.js';
 import { checkPython, repairPython, installMissing, testVoice, pythonLog } from './python.js';
 import { generate as routedGenerate, routerView, saveRouterPrefs, clearHealth } from './ai-router.js';
 import { gatewayConfig, saveGateway, testGateway, listGatewayModels, deleteGatewayKey, removeGateway } from './gateway.js';
-import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
+import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, OPENAI_COMPATIBLE, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
 import * as radar from './radar.js';
 import * as sched from './schedule.js';
@@ -220,7 +220,7 @@ route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
   if (b.model) meta.model = str(b.model, 80);
   if ('base' in b) {
     const u = str(b.base, 200).replace(/\/+$/, '');
-    if (u && !(['openai', 'groq'].includes(m[1]) && /^https?:\/\/[^\s]+$/.test(u))) throw httpErr(400, 'Endpoint must be an http(s) URL (OpenAI-compatible providers only).');
+    if (u && !(OPENAI_COMPATIBLE[m[1]] && /^https?:\/\/[^\s]+$/.test(u))) throw httpErr(400, 'Endpoint must be an http(s) URL (OpenAI-compatible providers only).');
     meta.base = u || null;
   }
   const ns = req.user?.id || null;
@@ -539,11 +539,9 @@ route('POST', /^\/api\/video-projects\/([\w-]+)\/full\/(pause|resume|cancel)$/, 
 route('GET', /^\/api\/video-projects\/([\w-]+)\/full\/logs$/, (req, m) => fullvideo.logs(m[1]));
 
 recover();
-fullvideo.recoverRuns();
 // online: renders that a restart interrupted continue by themselves (finished steps and frames are reused)
 if (CLOUD) for (const p of listProjects()) for (const j of readJSON(path.join(projectDir(p.id), 'logs', 'jobs.json'), [])) if (j.state === 'interrupted') { try { control(j.id, 'resume'); console.log('resumed', j.id); } catch (e) { console.log('resume failed', j.id, e.message); } }
 useEnvReader(envKey);
-recoverWriters(listProjects);
 // Earlier renders that passed QA are verified and registered automatically (no manual import).
 for (const p of listProjects()) for (const v of p.versions || []) {
   if (!v.passed) continue;
@@ -642,4 +640,5 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('uncaughtException', (e) => console.log('worker error (kept running):', e.stack || e.message));
 process.on('unhandledRejection', (e) => console.log('worker promise error (kept running):', e?.stack || e));
 server.on('error', (e) => { if (e.code === 'EADDRINUSE') { console.log(`port ${PORT} is already used: another BloxStash worker is running, so this one exits`); process.exit(3); } throw e; });
-server.listen(PORT, '127.0.0.1', () => console.log(`BloxStash video worker on http://127.0.0.1:${PORT}`));
+// interrupted runs are recovered only by the worker that actually owns the port (a second copy exits above, before this)
+server.listen(PORT, '127.0.0.1', () => { console.log(`BloxStash video worker on http://127.0.0.1:${PORT}`); fullvideo.recoverRuns(); recoverWriters(listProjects); });
