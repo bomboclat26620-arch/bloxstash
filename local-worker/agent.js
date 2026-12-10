@@ -149,7 +149,15 @@ async function applyPackages() {
     const x = await hub('/agent/packages');
     if (!x.op) break;
     let error = null;
-    try { await worker('POST', '/api/skills-hub/package', { op: x.op, id: x.id, bundle: x.bundle, source: x.source, enabled: x.enabled }); }
+    try {
+      let bundle = x.bundle;
+      if (x.url) { // a large package is fetched from storage
+        const r = await fetch(x.url);
+        if (!r.ok) throw new Error(`could not download the package (${r.status})`);
+        bundle = Buffer.from(await r.arrayBuffer()).toString('base64');
+      }
+      await worker('POST', '/api/skills-hub/package', { op: x.op, id: x.id, bundle, source: x.source, enabled: x.enabled });
+    }
     catch (e) { error = e.message; }
     await hub('/agent/package-result', { id: x.id, op: x.op, ok: !error, error, stamp: x.stamp });
     log(`package "${x.name}" ${x.op}: ${error ? `failed: ${error}` : 'done'}`);

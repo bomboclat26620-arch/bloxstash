@@ -33,6 +33,7 @@ export function makeStorage({ url = process.env.SUPABASE_URL, key = process.env.
       async remove(paths) { if (paths.length) await call(`/object/${bucket}`, { method: 'DELETE', body: JSON.stringify({ prefixes: paths }) }); },
       async usage() { return null; },
       // server-side write (backups): goes straight to the private bucket
+      async get(p) { const r = await fetch(`${base}/object/${bucket}/${p}`, { headers: H }); if (!r.ok) throw Object.assign(new Error(`Storage ${r.status}: could not read the file`), { status: r.status }); return Buffer.from(await r.arrayBuffer()); },
       async put(p, data, type = 'application/json') { const r = await fetch(`${base}/object/${bucket}/${p}`, { method: 'POST', headers: { ...H, 'Content-Type': type, 'x-upsert': 'true' }, body: data }); if (!r.ok) throw new Error(`Storage ${r.status}: ${(await r.text()).slice(0, 160)}`); },
       async ping() { const t = Date.now(); await call(`/bucket/${bucket}`); return Date.now() - t; },
     };
@@ -47,6 +48,7 @@ export function makeStorage({ url = process.env.SUPABASE_URL, key = process.env.
     async uploadUrl(p) { const exp = Date.now() + 3600e3; return { url: `${publicOrigin}/_store/up/${p}?exp=${exp}&sig=${sign('up:' + p, exp)}`, method: 'PUT' }; },
     async downloadUrl(p, name, seconds = 3600) { const exp = Date.now() + seconds * 1000; return `${publicOrigin}/_store/dl/${p}?exp=${exp}&sig=${sign('dl:' + p, exp)}${name ? `&name=${encodeURIComponent(name)}` : ''}`; },
     async remove(paths) { for (const p of paths) fs.rmSync(safe(p), { recursive: true, force: true }); },
+    async get(p) { return fs.readFileSync(safe(p)); },
     async put(p, data) { const f = safe(p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, data); },
     async ping() { return 0; },
     // the hub calls this for /_store/... requests (local testing only)

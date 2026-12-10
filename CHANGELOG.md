@@ -3,6 +3,10 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.13.0 - 2026-12-11
+- Skill and plugin limit raised to 50 MB (uploads, one package, GitHub downloads). Uploads go straight to storage and
+  large render-PC installs are fetched from there; the database keeps only the text files.
+
 ## v1.12.0 - 2026-12-11
 - Skills page: "Add GitHub Repo / Skill / Plugin". Install from a GitHub link (branch, tag, commit, folder; private repos
   with your own token) or from a ZIP or folder on your computer. Inspect first, tick what you want, then install.

@@ -18,7 +18,7 @@ const BACKUP = path.join(ROOT, '.claude', 'skills-backup');
 const REPOS = path.join(ROOT, '.cache', 'skill-repos');
 const REG = path.join(ROOT, 'video-engine', 'skills-registry.json');
 export const MANDATORY = ['roblox-reels', 'roblox-in-this-town', 'captions'];
-const LIMITS = { files: 400, bytes: 25 * 1024 * 1024, depth: 8 };
+const LIMITS = { files: 400, bytes: 50 * 1024 * 1024, depth: 8 };
 try { fs.mkdirSync(REPOS, { recursive: true }); } catch { /* read-only disk (the website on Vercel): repositories are only used on the PC */ }
 
 const reg = () => readJSON(REG, { skills: {} });
@@ -74,7 +74,7 @@ export function validateDir(dir) {
   walk(dir, 0);
   if (bad) problems.push(bad);
   if (files > LIMITS.files) problems.push(`${files} files (limit ${LIMITS.files})`);
-  if (bytes > LIMITS.bytes) problems.push(`${(bytes / 1048576).toFixed(1)} MB (limit 25 MB)`);
+  if (bytes > LIMITS.bytes) problems.push(`${(bytes / 1048576).toFixed(1)} MB (limit 50 MB)`);
   return { ok: !problems.length, problems, fm, files, bytes };
 }
 

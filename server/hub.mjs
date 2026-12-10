@@ -29,7 +29,7 @@ import { radarBrief } from '../local-worker/radar-brief.js';
 import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
 import { makeGatewayHub } from './gateway-hub.mjs';
 import { makeRouterHub, ROUTER_SCHEMA } from './ai-router-hub.mjs';
-import { makePackagesHub, PACKAGES_SCHEMA, UPLOAD_LIMIT } from './packages-hub.mjs';
+import { makePackagesHub, PACKAGES_SCHEMA, INLINE_LIMIT } from './packages-hub.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
 
@@ -111,7 +111,7 @@ async function boot() {
   if (!schemaFresh) for (const stmt of ROUTER_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   router = makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor, names: AI_NAMES, gwHub, isOwner: (u) => auth.isOwner(u), callProvider });
   if (!schemaFresh) for (const stmt of PACKAGES_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
-  packages = makePackagesHub({ db, enc, dec, getProject: getP, agentInfo, pcSkills: async () => (await metaGet('pcSkills', null))?.skills || [], testBase: !VERCEL && process.env.BX_GITHUB_TEST_BASE ? process.env.BX_GITHUB_TEST_BASE : null, downloadMs: !VERCEL && Number(process.env.BX_GITHUB_TIMEOUT_MS) || 50000 });
+  packages = makePackagesHub({ db, store, enc, dec, getProject: getP, agentInfo, pcSkills: async () => (await metaGet('pcSkills', null))?.skills || [], testBase: !VERCEL && process.env.BX_GITHUB_TEST_BASE ? process.env.BX_GITHUB_TEST_BASE : null, downloadMs: !VERCEL && Number(process.env.BX_GITHUB_TIMEOUT_MS) || 50000 });
   if (!schemaFresh) for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   // test-only YouTube endpoints (never on Vercel)
   social = makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, testBase: !VERCEL && process.env.BX_YT_TEST_BASE ? process.env.BX_YT_TEST_BASE : null });
@@ -138,7 +138,7 @@ const metaSet = (k, v) => db.q('INSERT INTO meta(k,v) VALUES($1,$2) ON CONFLICT 
 
 // ------------------------------------------------------------------ http helpers
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   ...(SECURE ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}) };
 const send = (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SEC }); res.end(JSON.stringify(v)); };
 async function body(req, limit = 3e5) {
@@ -447,8 +447,9 @@ async function apiRoutes(req, res, url, u) {
   // ---- imported skills and plugins (server/packages-hub.mjs checks who may do what)
   if (p === '/api/packages' && m === 'GET') return send(res, 200, await packages.list(u));
   if (p === '/api/packages/refs' && m === 'POST') { editor(); return send(res, 200, await packages.refs(u, (await body(req)).url)); }
-  if (p === '/api/packages/inspect' && m === 'POST') { editor(); return send(res, 200, await packages.inspect(u, (await body(req, UPLOAD_LIMIT * 1.5)).source)); }
-  if (p === '/api/packages/install' && m === 'POST') { editor(); const b = await body(req, UPLOAD_LIMIT * 1.5); const r = await packages.install(u, b); for (const k of r.results.filter((v) => v.ok)) await auth.log(u.id, 'package.install', `${k.name} -> ${b.destination}`, ipOf(req)); return send(res, 200, r); }
+  if (p === '/api/packages/inspect' && m === 'POST') { editor(); return send(res, 200, await packages.inspect(u, (await body(req, INLINE_LIMIT * 1.5)).source)); }
+  if (p === '/api/packages/upload-url' && m === 'POST') { editor(); return send(res, 200, await packages.uploadUrl(u, (await body(req)).size)); }
+  if (p === '/api/packages/install' && m === 'POST') { editor(); const b = await body(req, INLINE_LIMIT * 1.5); const r = await packages.install(u, b); for (const k of r.results.filter((v) => v.ok)) await auth.log(u.id, 'package.install', `${k.name} -> ${b.destination}`, ipOf(req)); return send(res, 200, r); }
   if (p === '/api/packages/github-token' && m === 'PUT') return send(res, 200, await packages.saveToken(u, (await body(req)).token));
   if (p === '/api/packages/github-token' && m === 'DELETE') return send(res, 200, await packages.removeToken(u));
   if ((x = p.match(/^\/api\/packages\/([\w-]{36})$/))) {

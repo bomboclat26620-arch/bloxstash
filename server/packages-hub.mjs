@@ -6,7 +6,7 @@
 // owner and admins; the render PC = the owner only (files land on the owner's computer).
 // A private-repository token is the member's own, stored encrypted, sent only to GitHub and never returned.
 import crypto from 'node:crypto';
-import { readZip, readFileList, detect, bundle, packBundle, unpackBundle, bundleHash, parseGitHub, REQUIRED_SKILLS, LIMITS } from '../local-worker/package-core.js';
+import { readZip, readFileList, detect, bundle, packBundle, unpackBundle, bundleHash, lighten, parseGitHub, REQUIRED_SKILLS, LIMITS } from '../local-worker/package-core.js';
 import { instructionPack } from '../local-worker/skill-pack.js';
 
 export const PACKAGES_SCHEMA = `
@@ -17,11 +17,13 @@ CREATE INDEX IF NOT EXISTS packages_dest ON packages(destination, user_id)`;
 
 const err = (code, message) => Object.assign(new Error(message), { code });
 const now = () => new Date().toISOString();
-const ARCHIVE_LIMIT = 40 * 1024 * 1024;
-export const UPLOAD_LIMIT = 3 * 1024 * 1024; // what one web request can carry (Vercel's body limit)
+const ARCHIVE_LIMIT = 50 * 1024 * 1024;
+export const UPLOAD_LIMIT = 50 * 1024 * 1024; // free storage's largest file; the browser sends it straight to storage
+export const INLINE_LIMIT = 3 * 1024 * 1024; // what one web request itself can carry (Vercel's body limit)
+const uploadKey = (u) => `pkg-uploads/${u.id}.zip`; // one waiting upload per member, overwritten by the next
 const REF_RE = /^[\w./-]{1,120}$/;
 
-export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills, testBase = null, downloadMs = 50000 }) {
+export function makePackagesHub({ db, store, enc, dec, getProject, agentInfo, pcSkills, testBase = null, downloadMs = 50000 }) {
   const CODELOAD = testBase ? `${testBase}/codeload` : 'https://codeload.github.com';
   const API = testBase ? `${testBase}/api` : 'https://api.github.com';
   const admin = (u) => u.role === 'owner' || u.role === 'admin';
@@ -73,6 +75,14 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
   }
 
   // ---------------------------------------------------------------- reading a source
+  /** where the browser sends a file from the member's computer */
+  async function uploadUrl(u, size) {
+    editor(u);
+    if (!(Number(size) > 0)) throw err(400, 'The file is empty.');
+    if (Number(size) > UPLOAD_LIMIT) throw err(413, `The file is larger than ${UPLOAD_LIMIT / 1048576} MB.`);
+    await store.remove([uploadKey(u)]).catch(() => {});
+    return store.uploadUrl(uploadKey(u));
+  }
   async function open(u, source) {
     if (source?.type === 'github') {
       const parsed = parseGitHub(source.url);
@@ -88,13 +98,18 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
     if (source?.type === 'zip') {
       const buf = Buffer.from(String(source.data || ''), 'base64');
       if (!buf.length) throw err(400, 'No file was received.');
-      if (buf.length > UPLOAD_LIMIT) throw err(413, `The ZIP is larger than ${UPLOAD_LIMIT / 1048576} MB.`);
+      if (buf.length > INLINE_LIMIT) throw err(413, `The ZIP is larger than ${INLINE_LIMIT / 1048576} MB.`);
       return { zip: readZip(buf), sub: '', info: { type: 'upload', file: String(source.filename || 'upload.zip').slice(0, 120) } };
     }
     if (source?.type === 'files') {
       const z = readFileList(source.files);
-      if (z.files.reduce((n, f) => n + f.size, 0) > UPLOAD_LIMIT) throw err(413, `The folder is larger than ${UPLOAD_LIMIT / 1048576} MB.`);
+      if (z.files.reduce((n, f) => n + f.size, 0) > INLINE_LIMIT) throw err(413, `The folder is larger than ${INLINE_LIMIT / 1048576} MB.`);
       return { zip: z, sub: '', info: { type: 'upload', file: String(source.filename || 'folder').slice(0, 120) } };
+    }
+    if (source?.type === 'stored') {
+      let buf; try { buf = await store.get(uploadKey(u)); } catch { throw err(400, 'The uploaded file is no longer there. Choose it again.'); }
+      if (buf.length > UPLOAD_LIMIT) throw err(413, `The file is larger than ${UPLOAD_LIMIT / 1048576} MB.`);
+      return { zip: readZip(buf), sub: '', info: { type: 'upload', file: String(source.filename || 'upload.zip').slice(0, 120) } };
     }
     throw err(400, 'Choose a GitHub repository, a ZIP file or a folder.');
   }
@@ -163,7 +178,17 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
   }
 
   const metaOf = (item, b, user) => ({ description: item.description, version: item.version, author: item.author, license: item.license, fileCount: item.fileCount, bytes: item.bytes, files: item.files.slice(0, 400),
-    permissions: item.permissions, dependencies: item.dependencies, skills: b.skills.map((s) => s.name), itemPath: item.path, hash: bundleHash(b), installedBy: user });
+    permissions: item.permissions, dependencies: item.dependencies, skills: b.skills.map((s) => s.name), contents: b.skills.map((s) => ({ name: s.name, files: Object.keys(s.files).sort() })), itemPath: item.path, hash: bundleHash(b), installedBy: user });
+
+  // the render PC needs every file: the whole package goes to storage (the database keeps only the text)
+  async function keepWhole(id, b) {
+    const gz = Buffer.from(packBundle(b), 'base64');
+    if (gz.length > UPLOAD_LIMIT) throw err(413, `Compressed, this package is still larger than ${UPLOAD_LIMIT / 1048576} MB.`);
+    const key = `packages/${id}/${bundleHash(b)}.gz`;
+    await store.put(key, gz, 'application/gzip');
+    return key;
+  }
+  const drop = (keys) => store.remove(keys.filter(Boolean)).catch(() => {});
 
   async function install(u, { source, picks, destination, projectId }) {
     editor(u);
@@ -183,8 +208,11 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
         const clash = await conflict(u, b.skills.map((s) => s.name), destination, projectId);
         if (clash) { results.push({ path: item.path, name: item.name, ok: false, error: clash }); continue; }
         const id = crypto.randomUUID();
+        const meta = metaOf(item, b, u.name);
+        const small = lighten(b);
+        if (destination === 'pc') meta.blob = await keepWhole(id, b);
         await db.q('INSERT INTO packages(id,user_id,kind,name,destination,project_id,enabled,state,pending_op,error,source,meta,bundle,previous,latest,installed_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,NULL,$9,$10,$11,NULL,NULL,$12,$13)',
-          [id, u.id, item.type, item.name, destination, projectId, destination === 'pc' ? 'pending' : 'verifying', destination === 'pc' ? 'install' : null, JSON.stringify(o.info), JSON.stringify(metaOf(item, b, u.name)), packBundle(b), now(), now()]);
+          [id, u.id, item.type, item.name, destination, projectId, destination === 'pc' ? 'pending' : 'verifying', destination === 'pc' ? 'install' : null, JSON.stringify(o.info), JSON.stringify(meta), packBundle(small), now(), now()]);
         if (destination !== 'pc') {
           try { await verify(id); await db.q("UPDATE packages SET state='ready' WHERE id=$1", [id]); }
           catch (e) { await db.q('DELETE FROM packages WHERE id=$1', [id]); results.push({ path: item.path, name: item.name, ok: false, error: `It did not load after installing: ${e.message}` }); continue; }
@@ -192,6 +220,7 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
         results.push({ path: item.path, name: item.name, ok: true, id, waiting: destination === 'pc' });
       } catch (e) { results.push({ path: item.path, name: item.name, ok: false, error: e.message }); }
     }
+    if (source?.type === 'stored' && results.every((x) => x.ok)) await drop([uploadKey(u)]);
     return { results, ...(await list(u)) };
   }
 
@@ -216,11 +245,12 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
     else { await verify(id); await set(id, { state: 'ready', error: null }); }
     return list(u);
   }
+  async function forget(r) { await db.q('DELETE FROM packages WHERE id=$1', [r.id]); await drop([J(r.meta).blob, J(r.previous)?.meta.blob]); }
   async function uninstall(u, id) {
     const r = await managed(u, id);
     // never reached the PC: nothing to remove there
     if (queued(r) && J(r.meta).appliedAt) await set(id, { pending_op: 'uninstall' });
-    else await db.q('DELETE FROM packages WHERE id=$1', [id]);
+    else await forget(r);
     return list(u);
   }
   async function check(u, id) {
@@ -246,7 +276,11 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
     const clash = await conflict(u, b.skills.map((x) => x.name), r.destination, r.project_id, id);
     if (clash) throw keep(clash);
     const previous = JSON.stringify({ source: s, meta: m, bundle: r.bundle });
-    await set(id, { source: JSON.stringify(o.info), meta: JSON.stringify({ ...metaOf(item, b, m.installedBy), appliedAt: m.appliedAt }), bundle: packBundle(b), previous, latest: o.info.commit, error: null, ...(queued(r) ? { pending_op: 'install' } : {}) });
+    const meta = { ...metaOf(item, b, m.installedBy), appliedAt: m.appliedAt };
+    if (queued(r)) meta.blob = await keepWhole(id, b);
+    const stale = J(r.previous)?.meta.blob; // the version before the previous one is no longer reachable
+    if (stale && stale !== meta.blob && stale !== m.blob) await drop([stale]);
+    await set(id, { source: JSON.stringify(o.info), meta: JSON.stringify(meta), bundle: packBundle(lighten(b)), previous, latest: o.info.commit, error: null, ...(queued(r) ? { pending_op: 'install' } : {}) });
     if (!queued(r)) {
       try { await verify(id); }
       catch (e) { await set(id, { source: r.source, meta: r.meta, bundle: r.bundle, previous: r.previous }); throw keep(`it did not load (${e.message}).`); }
@@ -264,8 +298,8 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
   async function details(u, id) {
     const r = await row(id);
     if (!r || !(await canSee(u, r))) throw err(404, 'No such package.');
-    const b = unpackBundle(r.bundle);
-    return { ...(await view(u, r, (await agentInfo()).online)), contents: b.skills.map((s) => ({ name: s.name, files: Object.keys(s.files).sort(), instructions: Buffer.from(s.files['SKILL.md'], 'base64').toString('utf8').slice(0, 20000) })) };
+    const b = unpackBundle(r.bundle), all = J(r.meta).contents || [];
+    return { ...(await view(u, r, (await agentInfo()).online)), contents: b.skills.map((s) => ({ name: s.name, files: all.find((c) => c.name === s.name)?.files || Object.keys(s.files).sort(), instructions: Buffer.from(s.files['SKILL.md'], 'base64').toString('utf8').slice(0, 20000) })) };
   }
 
   // ---------------------------------------------------------------- what the AI workflows may use
@@ -286,13 +320,14 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
   async function agentNext() {
     const r = await db.one("SELECT * FROM packages WHERE destination='pc' AND pending_op IS NOT NULL ORDER BY updated_at LIMIT 1");
     if (!r) return { op: null };
-    return { op: r.pending_op, id: r.id, name: r.name, enabled: !!Number(r.enabled), stamp: r.updated_at, bundle: r.pending_op === 'install' ? r.bundle : null, skills: skillNames(r), source: J(r.source) };
+    const blob = r.pending_op === 'install' ? J(r.meta).blob : null; // packages from before 50 MB support have none
+    return { op: r.pending_op, id: r.id, name: r.name, enabled: !!Number(r.enabled), stamp: r.updated_at, url: blob ? await store.downloadUrl(blob, 'package.gz', 900) : null, bundle: r.pending_op === 'install' && !blob ? r.bundle : null, skills: skillNames(r), source: J(r.source) };
   }
   async function agentResult({ id, op, ok, error, stamp }) {
     const r = await row(String(id || ''));
     if (!r || r.destination !== 'pc' || r.pending_op !== op || (stamp && r.updated_at !== stamp)) return { ok: true, ignored: true }; // changed while the PC worked: it gets the newer request next
     const msg = String(error || '').slice(0, 300);
-    if (op === 'uninstall' && ok) { await db.q('DELETE FROM packages WHERE id=$1', [r.id]); return { ok: true }; }
+    if (op === 'uninstall' && ok) { await forget(r); return { ok: true }; }
     const m = J(r.meta);
     if (ok) { await set(r.id, { pending_op: null, state: 'ready', error: null, meta: JSON.stringify(op === 'install' ? { ...m, appliedAt: now() } : m) }); return { ok: true }; }
     if (op === 'install' && m.appliedAt && r.previous) { // a failed update: the PC kept the old files, so keep the old record
@@ -304,5 +339,5 @@ export function makePackagesHub({ db, enc, dec, getProject, agentInfo, pcSkills,
     return { ok: true };
   }
 
-  return { list, refs, inspect, install, setEnabled, reinstall, uninstall, check, update, rollback, details, skillsFor, saveToken, removeToken, agentNext, agentResult, limits: LIMITS };
+  return { list, uploadUrl, refs, inspect, install, setEnabled, reinstall, uninstall, check, update, rollback, details, skillsFor, saveToken, removeToken, agentNext, agentResult, limits: LIMITS };
 }

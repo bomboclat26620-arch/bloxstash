@@ -671,15 +671,36 @@ function drawDialog() { const el = $('#pkgDlg'); if (!el || !DLG) return; el.inn
 function readDialog() { const el = $('#pkgDlg'); if (!el || !DLG) return; for (const i of el.querySelectorAll('[data-f]')) if (i.dataset.f !== 'token') DLG[i.dataset.f] = i.value.trim(); }
 const dialogSource = () => (DLG.tab === 'github'
   ? { type: 'github', url: DLG.url, sub: DLG.sub, ref: DLG.tag || DLG.branch, refType: DLG.tag ? 'tag' : DLG.branch ? 'branch' : '', commit: DLG.commit }
-  : DLG.upload);
-const b64 = (file) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error(`Could not read ${file.name}`)); r.readAsDataURL(file); });
+  : DLG.upload && { type: 'stored', filename: DLG.upload.filename });
+/** a folder packed as an uncompressed ZIP (names and bytes only: the server reads it, nothing else does) */
+async function zipFolder(files) {
+  const enc = new TextEncoder(), local = [], central = []; let at = 0;
+  const head = (n) => { const b = new DataView(new ArrayBuffer(n)); return b; };
+  for (const f of files) {
+    const name = enc.encode(f.webkitRelativePath || f.name), data = new Uint8Array(await f.arrayBuffer());
+    const l = head(30); l.setUint32(0, 0x04034b50, true); l.setUint16(4, 20, true); l.setUint16(6, 0x800, true); l.setUint32(18, data.length, true); l.setUint32(22, data.length, true); l.setUint16(26, name.length, true);
+    const c = head(46); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x800, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true); c.setUint32(42, at, true);
+    local.push(l, name, data); central.push(c, name); at += 30 + name.length + data.length;
+  }
+  const size = central.reduce((n, x) => n + x.byteLength, 0), e = head(22);
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, at, true);
+  return new Blob([...local, ...central, e], { type: 'application/zip' });
+}
+/** the chosen file goes straight to storage (a web request cannot carry 50 MB); once, then inspect and install read it */
+async function sendUpload() {
+  if (DLG.tab !== 'computer' || !DLG.upload || DLG.upload.sent) return;
+  const to = await api('/api/packages/upload-url', 'POST', { size: DLG.upload.blob.size });
+  const r = await fetch(to.url, { method: to.method, body: DLG.upload.blob, headers: { 'Content-Type': 'application/zip' } }).catch(() => null);
+  if (!r?.ok) throw new Error(`The upload did not finish${r ? ` (${r.status})` : ''}. Check your connection and try again.`);
+  DLG.upload.sent = true;
+}
 async function takeFiles(input) {
   const list = [...input.files]; if (!list.length) return;
   const size = list.reduce((n, f) => n + f.size, 0);
   DLG.result = null; DLG.picks = new Set(); DLG.done = null; DLG.error = null; DLG.upload = null;
   if (size > PKG.uploadLimit) DLG.error = `That is ${(size / 1048576).toFixed(1)} MB. The limit is ${PKG.uploadLimit / 1048576} MB.`;
-  else if (input.dataset.file === 'zip') DLG.upload = { type: 'zip', filename: list[0].name, data: await b64(list[0]) };
-  else DLG.upload = { type: 'files', filename: (list[0].webkitRelativePath || list[0].name).split('/')[0], files: await Promise.all(list.filter((f) => !/(^|\/)(node_modules|\.git)\//.test(f.webkitRelativePath)).map(async (f) => ({ path: f.webkitRelativePath || f.name, data: await b64(f) }))) };
+  else if (input.dataset.file === 'zip') DLG.upload = { filename: list[0].name, blob: list[0], sent: false };
+  else DLG.upload = { filename: (list[0].webkitRelativePath || list[0].name).split('/')[0], blob: await zipFolder(list.filter((f) => !/(^|\/)(node_modules|\.git)\//.test(f.webkitRelativePath))), sent: false };
   drawDialog();
 }
 async function dialogAction(a, el) {
@@ -693,6 +714,8 @@ async function dialogAction(a, el) {
   if (a === 'pk-inspect') return work('Inspecting…', async () => {
     const source = dialogSource(); if (!source) throw new Error('Choose a ZIP file or a folder first.');
     DLG.result = null; DLG.done = null; DLG.picks = new Set();
+    if (DLG.upload) DLG.upload.sent = false; // send again: an earlier install may have used it up
+    await sendUpload();
     DLG.result = await api('/api/packages/inspect', 'POST', { source });
     const valid = [...DLG.result.skills, ...DLG.result.plugins].filter((i) => i.valid);
     if (valid.length === 1) DLG.picks.add(`${valid[0].type}|${valid[0].path}`);

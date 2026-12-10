@@ -8,7 +8,7 @@
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 
-export const LIMITS = { files: 400, bytes: 6 * 1024 * 1024, archiveFiles: 20000, depth: 10, path: 240 };
+export const LIMITS = { files: 400, bytes: 50 * 1024 * 1024, archiveFiles: 20000, depth: 10, path: 240 };
 export const REQUIRED_SKILLS = ['roblox-reels', 'roblox-in-this-town', 'captions'];
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const fail = (message) => Object.assign(new Error(message), { code: 400 });
@@ -222,6 +222,21 @@ export function bundle(source, item) {
     return { name: md.name, description: md.description.slice(0, 600), files: out };
   });
   return { skills };
+}
+/** the part the website needs (the instructions and other text): kept in the database, which is small */
+const TEXT_RE = /\.(md|markdown|txt|json|ya?ml|csv)$/i;
+export function lighten(b) {
+  let total = 0;
+  return { skills: b.skills.map((s) => {
+    const files = {};
+    for (const k of Object.keys(s.files).sort((x, y) => (y === 'SKILL.md') - (x === 'SKILL.md') || x.localeCompare(y))) {
+      const size = s.files[k].length * 0.75;
+      if (k !== 'SKILL.md' && (!TEXT_RE.test(k) || size > 512 * 1024 || total + size > 3 * 1024 * 1024)) continue;
+      if (k === 'SKILL.md' && size > 1024 * 1024) throw fail(`The SKILL.md of ${s.name} is larger than 1 MB.`);
+      files[k] = s.files[k]; total += size;
+    }
+    return { name: s.name, description: s.description, files };
+  }) };
 }
 export const packBundle = (b) => zlib.gzipSync(Buffer.from(JSON.stringify(b))).toString('base64');
 export const unpackBundle = (s) => JSON.parse(zlib.gunzipSync(Buffer.from(s, 'base64'), { maxOutputLength: LIMITS.bytes * 2 }).toString('utf8'));

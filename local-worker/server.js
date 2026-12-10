@@ -91,7 +91,7 @@ function projectSelection(list) {
 // skill hub: any number of skills from GitHub (skill-hub.js)
 route('GET', /^\/api\/skills-hub$/, () => hub.list());
 // a package installed on the website for the render PC (the agent relays it); only the owner's machine writes skill files
-route('POST', /^\/api\/skills-hub\/package$/, async (req) => { if (req.user && req.user.role !== 'owner') throw httpErr(403, 'Only the owner can install on this PC.'); return hub.applyPackage(JSON.parse((await body(req, 1.5e7)).toString('utf8'))); });
+route('POST', /^\/api\/skills-hub\/package$/, async (req) => { if (req.user && req.user.role !== 'owner') throw httpErr(403, 'Only the owner can install on this PC.'); return hub.applyPackage(JSON.parse((await body(req, 1.2e8)).toString('utf8'))); });
 // Skills manager: factory copy, staged changes + Save, Reset to Default Skills, GitHub search (skill-factory.js)
 route('GET', /^\/api\/skills-hub\/status$/, () => skillFactory.status());
 route('POST', /^\/api\/skills-hub\/stage$/, async (req) => skillFactory.stage(await json(req)));
