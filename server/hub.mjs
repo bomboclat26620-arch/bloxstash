@@ -552,7 +552,7 @@ async function apiRoutes(req, res, url, u) {
     });
   }
   // Connect AI (per person)
-  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
+  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).filter(([k]) => k !== 'gateway').map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
   if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {

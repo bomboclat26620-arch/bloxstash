@@ -22,6 +22,7 @@ import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRout
 import { setSecret, deleteSecret, publicProviders, updateMeta, useEnvReader } from './secrets.js';
 import { GET_KEY } from './data-apis.js';
 import { checkPython, repairPython, installMissing, testVoice, pythonLog } from './python.js';
+import { gatewayConfig, saveGateway, testGateway, listGatewayModels } from './gateway.js';
 import { testProvider, ALL_PROVIDERS, TEXT_PROVIDERS, chat, chatFull, listModels, DEFAULT_DAILY_LIMIT } from './ai-providers.js';
 import { PRESETS as STYLE_PRESETS, KNOBS, savedStyle, saveStyle, resetStyle, cleanStyle } from './style.js';
 import * as radar from './radar.js';
@@ -220,6 +221,12 @@ route('PUT', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => {
   return publicProviders(ns);
 });
 route('DELETE', /^\/api\/ai\/providers\/([\w-]+)$/, async (req, m) => { deleteSecret(m[1], req.user?.id || null); return publicProviders(req.user?.id || null); });
+// Third-party inference gateway: settings (no secret is ever returned), save, delete, the real test, its models
+route('GET', /^\/api\/ai\/gateway$/, (req) => gatewayConfig(req.user?.id || null));
+route('PUT', /^\/api\/ai\/gateway$/, async (req) => saveGateway(await json(req), req.user?.id || null));
+route('DELETE', /^\/api\/ai\/gateway$/, (req) => { const ns = req.user?.id || null; for (const h of gatewayConfig(ns).headers.filter((x) => x.secret)) deleteSecret(`gateway-header-${h.name.toLowerCase()}`, ns); deleteSecret('gateway', ns); return gatewayConfig(ns); });
+route('POST', /^\/api\/ai\/gateway\/test$/, async (req) => testGateway(req.user?.id || null, (await json(req)).model || null));
+route('GET', /^\/api\/ai\/gateway\/models$/, async (req) => ({ models: await listGatewayModels(req.user?.id || null) }));
 route('POST', /^\/api\/ai\/providers\/([\w-]+)\/test$/, async (req, m) => { if (!ALL_PROVIDERS.includes(m[1])) throw httpErr(404, 'unknown provider'); const b = await json(req); const t0 = Date.now(); const r = await testProvider(m[1], b.model ? str(b.model, 80) : undefined, req.user?.id || null); return { ...r, ms: Date.now() - t0 }; });
 // model discovery from the provider's own API (with the saved key)
 route('GET', /^\/api\/ai\/providers\/([\w-]+)\/models$/, async (req, m) => {

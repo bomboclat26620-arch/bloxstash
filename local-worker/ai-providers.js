@@ -9,14 +9,17 @@ const baseOf = (id, ns, direct = null) => (direct ? null : publicProviders(ns).p
 const scrub = (t) => String(t).replace(/\b(sk|gsk|AIza|xi|r8|key)[-_A-Za-z0-9*.]{6,}/g, '[key hidden]');
 import { now } from './projects.js';
 import * as anth from './anthropic-provider.js';
+import { gatewayChat, testGateway, listGatewayModels } from './gateway.js';
 
 export const TEXT_PROVIDERS = {
   openai: { name: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   groq: { name: 'Groq', base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
   gemini: { name: 'Google Gemini', base: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' },
   anthropic: { name: 'Anthropic API', base: 'https://api.anthropic.com', model: anth.ANTHROPIC.model },
+  // third-party inference gateway (gateway.js): its own URL, protocol and key; base/model come from its settings
+  gateway: { name: 'Third-party gateway', base: null, model: '' },
 };
-export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube', 'instagram', 'tiktok'];
+export const ALL_PROVIDERS = ['openai', 'groq', 'gemini', 'anthropic', 'elevenlabs', 'youtube', 'instagram', 'tiktok', 'gateway'];
 export const DEFAULT_DAILY_LIMIT = 100; // requests per provider per day (changeable in Connect AI); protects paid keys
 
 // SDK errors -> ProviderError with the same kinds and wording as the fetch-based providers
@@ -77,7 +80,9 @@ export async function testProvider(id, model, ns = null, directKey = null) {
   let result;
   try {
     const key = keyOr(id, ns, directKey);
-    if (id === 'instagram' || id === 'tiktok') {
+    if (id === 'gateway') {
+      result = await testGateway(ns, model);
+    } else if (id === 'instagram' || id === 'tiktok') {
       const d = await import('./data-apis.js');
       result = { state: 'connected', ...(id === 'instagram' ? await d.testInstagram(key) : await d.testTikTok(key)) };
     } else if (id === 'youtube') {
@@ -109,6 +114,7 @@ export async function testProvider(id, model, ns = null, directKey = null) {
 
 /** models the key can use, from the provider's own model list */
 export async function listModels(id, ns = null, directKey = null) {
+  if (id === 'gateway') return listGatewayModels(ns);
   const key = keyOr(id, ns, directKey);
   if (id === 'anthropic') { try { return (await anth.listModels(key)).map((m) => ({ ...m, chat: true })); } catch (e) { throw anthErr(e); } }
   if (id === 'gemini') {
@@ -135,7 +141,9 @@ export async function chatFull(id, { system, user, model, signal, timeoutMs = 12
   if (!directKey && limit > 0 && (u.dayRequests || 0) >= limit) throw new ProviderError('rate_limit', `Daily limit reached: ${limit} requests to ${TEXT_PROVIDERS[id]?.name || id} today (set in Connect AI). Nothing was sent.`);
   const t0 = Date.now();
   let out;
-  if (id === 'anthropic') {
+  if (id === 'gateway') {
+    try { out = await gatewayChat({ system, user, model, maxTokens, timeoutMs, signal, ns, base }); } catch (e) { throw e.kind ? new ProviderError(e.kind, e.message, { status: e.status }) : e; }
+  } else if (id === 'anthropic') {
     try { const r = await anth.message(key, { system, user, model, signal, timeoutMs, json, maxTokens }); out = { text: r.text, usage: r.usage, model: r.model }; }
     catch (e) { throw e.kind ? new ProviderError(e.kind, e.message) : anthErr(e); }
   } else if (id === 'gemini') {

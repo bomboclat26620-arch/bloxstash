@@ -3,6 +3,19 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.8.0 - 2026-12-10
+- Connect AI: Third-party inference gateway. Gateway base URL (local or hosted), protocol (Anthropic Messages or
+  OpenAI Chat Completions; each implemented from its published format), API path, authentication scheme (x-api-key by
+  default, Authorization: Bearer, or a custom header), model with Refresh models, maximum output tokens, and additional
+  headers (secret values stored encrypted and never shown again).
+- The gateway key and secret headers use the existing encrypted store (AES-256-GCM); the browser sees only "saved" and
+  the last 4 characters. Validation refuses unsafe headers (Authorization, Host, Cookie...), line breaks, credentials
+  in the URL, and a hosted gateway over plain http.
+- TEST GATEWAY CONNECTION sends a real text request and shows Connected only when it answers with text. Offline,
+  Authentication Failed, Model Unavailable, Rate limit and Unsupported protocol are reported separately.
+- The gateway is a text provider in Video Maker's story writer, rewrite, hook, fit and scene plan; each story records
+  the provider and model used. Not on the website yet (local worker only).
+
 ## v1.7.4 - 2026-12-10
 - Fix: "Story writer failed: ... Connection refused (ECONNREFUSED)" while Groq was connected. Video Maker kept a writer
   choice from earlier ("Claude Code") in the browser after that option had gone (the Claude Code CLI's local gateway
