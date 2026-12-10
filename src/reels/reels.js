@@ -61,7 +61,11 @@ async function refresh(full) {
     ]);
     V.aiStale = false; V.pskillsStale = false; V.musicStale = false;
     const prevId = V.p?.id, wasWriting = V.p?.storyWriter?.state === 'running';
-    if (V.projectId && !V.projects.some((p) => p.id === V.projectId)) V.projectId = null;
+    if (V.projectId && !V.projects.some((p) => p.id === V.projectId)) {
+      // only a real 404 means it is gone (a save in progress or a worker restart must not switch projects)
+      const r = await fetch(`/api/video-projects/${encodeURIComponent(V.projectId)}`, { headers: { 'X-BloxStash': '1' } }).catch(() => null);
+      if (r && r.status === 404) V.projectId = null; else if (r?.ok) { const keep = await r.json(); V.projects = [keep, ...V.projects]; }
+    }
     if (!V.projectId && V.projects[0]) V.projectId = V.projects[0].id;
     const fullWas = V.full?.state;
     [V.p, V.record, V.full] = V.projectId ? await Promise.all([api(`/api/video-projects/${V.projectId}`), api(`/api/video-projects/${V.projectId}/production-record`).catch(() => null), api(`/api/video-projects/${V.projectId}/full`).catch(() => null)]) : [null, null, null];
@@ -187,6 +191,7 @@ function previewPlaceholder() {
 
 function mountPreviewIfNeeded() {
   const el = V.root.querySelector('#vmPreview');
+  if (!V.plan && V.preview) { V.preview.destroy(); V.preview = null; V.previewEl = null; V.previewKey = ''; } // no plan (new or other project): no player ticking
   if (!el || !V.plan) return;
   const key = `${V.projectId}|${V.planStamp}`;
   if (V.preview && V.previewKey === key && V.previewEl?.isConnected) return;
@@ -201,7 +206,7 @@ function mountPreviewIfNeeded() {
   import('../../video-engine/preview/mount.tsx').then(({ mountPreview }) => {
     if (!V || V.previewEl !== el) return;
     V.preview = mountPreview(el, V.plan, audio, (f) => {
-      if (!V) return;
+      if (!V || !V.plan) return;
       V.frame = f;
       const t = V.root.querySelector('#vmTime');
       if (t) t.textContent = `${fmt(f / V.plan.fps)} / ${fmt(V.plan.totalFrames / V.plan.fps)}`;
@@ -344,11 +349,14 @@ function leftHTML() {
 }
 const countBy = (arr) => { const m = {}; arr.forEach((x) => (m[x] = (m[x] || 0) + 1)); return `<ul class="vm-counts">${Object.entries(m).map(([k, n]) => `<li><span>${esc(k)}</span><b>${n}</b></li>`).join('')}</ul>`; };
 
+const NPKEY = 'vm.newProject';
+const npDraft = () => { try { return JSON.parse(localStorage.getItem(NPKEY) || '{}') || {}; } catch { return {}; } };
 function newProjectHTML() {
-  return `<h4>New video project</h4>
-  <label class="field"><span>Format</span><select id="np-format"><option value="town">Roblox In This Town</option><option value="world">Roblox In This World</option></select></label>
-  <label class="field"><span>Story name</span><input id="np-title" placeholder="Everyone Is Rich Except Me"></label>
-  <label class="field"><span>Premise (your idea; it is never replaced)</span><textarea id="np-premise" rows="4" placeholder="In this town, nobody can lie…"></textarea></label>
+  const d = npDraft();
+  return `<h4>New video project</h4>${d.title || d.premise ? '<p class="fine">Your unsaved idea was restored. It stays here until you press Create project.</p>' : ''}
+  <label class="field"><span>Format</span><select id="np-format"><option value="town">Roblox In This Town</option><option value="world" ${d.format === 'world' ? 'selected' : ''}>Roblox In This World</option></select></label>
+  <label class="field"><span>Story name</span><input id="np-title" placeholder="Everyone Is Rich Except Me" value="${esc(d.title || '')}"></label>
+  <label class="field"><span>Premise (your idea; it is never replaced)</span><textarea id="np-premise" rows="4" placeholder="In this town, nobody can lie…">${esc(d.premise || '')}</textarea></label>
   <label class="field"><span>World</span><select id="np-world">${opt(V.lib.worlds.map((w) => [w.id, w.name]), V.lib.worlds[0]?.id)}</select></label>
   <label class="field"><span>Main character</span><select id="np-hero">${opt(V.lib.characters.map((c) => [c.id, c.name]), 'milo')}</select></label>
   <label class="field"><span>Supporting character</span><select id="np-friend">${opt([['', '— none —'], ...V.lib.characters.map((c) => [c.id, c.name])], 'nova')}</select></label>
@@ -522,6 +530,7 @@ function writerHTML(p) {
   const dis = (cond) => (canWrite && cond && !running ? '' : 'disabled');
   // only providers this user can actually use are listed; Claude Code appears only when it is ready (developer option)
   const usable = (r?.providers || []).filter((x) => x.saved);
+  if (V.via !== 'auto' && !(usable.some((x) => x.id === V.via) || (V.via === 'claude-code' && r?.cli?.ready))) { V.via = 'auto'; localStorage.setItem('vm.via', 'auto'); }
   const routeSel = `<select id="vmVia" title="AI provider for this story">${opt([['auto', `AI provider: ${usable.find((x) => x.isDefault)?.name || usable[0]?.name || 'none connected'} (default)`], ...usable.map((x) => [x.id, `${x.name}${x.status === 'connected' ? '' : ' (not tested)'}`]), ...(r?.cli?.ready ? [['claude-code', 'Claude Code (developer option)']] : [])], V.via || 'auto')}</select>`;
   let state = '';
   if (running) state = `<p class="callout">Writing (${esc(w.route === 'claude-code' ? 'Claude Code, loading the skills' : (w.route || ''))}) since ${new Date(w.startedAt).toLocaleTimeString()}… Your premise, script and settings stay as they are until a valid new version arrives. <button class="btn tiny danger" data-a="cancelwrite">Cancel generation</button></p>`;
@@ -534,7 +543,7 @@ function writerHTML(p) {
       <div class="row wrap"><button class="btn tiny" data-a="retrywrite">Retry</button><button class="btn tiny ghost" data-a="openai">Open AI settings</button><button class="btn tiny ghost" data-a="testai">Test Connect AI</button></div></div>`;
   } else if (w?.state === 'cancelled') state = `<p class="callout">Generation cancelled. Nothing was changed. <button class="btn tiny" data-a="retrywrite">Retry</button></p>`;
   else if (w?.state === 'done' && w.scenes) state = `<p class="callout ok">Scene plan made (${w.scenes} scenes, ${esc(p.scenePlanAI?.provider || w.route || '')}). The script was not changed.</p>`;
-  else if (w?.state === 'done') state = `<p class="callout ok">New version written (${esc(p.storyMeta?.provider || w.route || '')}${w.words ? `, ${w.words} words` : ''}). ${w.skillsLoaded?.length ? `Skills: ${esc(w.skillsLoaded.join(', '))}. ` : ''}${w.filesRead?.length ? `Skill files: ${esc(w.filesRead.map((f) => f.split('/').slice(-2).join('/')).join(', '))}.` : ''} Review it, then approve. The previous script is kept under Versions.</p>`;
+  else if (w?.state === 'done') state = `${w.note ? `<p class="callout">${esc(w.note)}</p>` : ''}<p class="callout ok">New version written (${esc(p.storyMeta?.provider || w.route || '')}${w.words ? `, ${w.words} words` : ''}). ${w.skillsLoaded?.length ? `Skills: ${esc(w.skillsLoaded.join(', '))}. ` : ''}${w.filesRead?.length ? `Skill files: ${esc(w.filesRead.map((f) => f.split('/').slice(-2).join('/')).join(', '))}.` : ''} Review it, then approve. The previous script is kept under Versions.</p>`;
   return `<div class="vm-writer"><div class="row wrap"><b class="fine">Story writer</b>${routeSel}
     <button class="btn tiny" data-a="skillwrite" data-v="generate" ${dis(true)}>${running ? 'Writing…' : 'Write story'}</button>
     <button class="btn tiny ghost" data-a="skillwrite" data-v="rewrite" ${dis(p.script)}>Rewrite</button>
@@ -854,7 +863,7 @@ async function onClick(e) {
     if (a === 'create') {
       const castIds = [val('np-hero'), val('np-friend')].filter(Boolean);
       const np = await api('/api/video-projects', { method: 'POST', body: { format: val('np-format'), title: val('np-title'), premise: val('np-premise'), worldId: val('np-world'), castIds, targetSeconds: Number(val('np-len')), preset: val('np-preset') } });
-      V.projectId = np.id; localStorage.setItem('vm.project', np.id); V.tab = 'story';
+      V.projectId = np.id; localStorage.setItem('vm.project', np.id); V.tab = 'story'; localStorage.removeItem(NPKEY); // the idea now lives in the saved project
       ui.toast('Project created: write or generate the script, then approve it');
     } else if (a === 'dup') {
       const np = await api(`/api/video-projects/${p.id}/duplicate`, { method: 'POST' });
@@ -1018,6 +1027,7 @@ let pendingSel = {};
 const isText = (el) => el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'color', 'file', 'number'].includes(el.type));
 function onInput(e) {
   const el = e.target;
+  if (V && /^np-/.test(el.id)) { const v = (id) => V.root.querySelector('#' + id)?.value || ''; localStorage.setItem(NPKEY, JSON.stringify({ format: v('np-format'), title: v('np-title'), premise: v('np-premise'), at: Date.now() })); return; }
   if (V && el.id === 'projSearch') { V.projSearch = el.value; const l = V.root.querySelector('#vmPlist'); if (l) l.innerHTML = projectCards(); return; }
   if (!V?.p) return;
   const k = el.dataset.script ? 'script' : el.dataset.f && !el.dataset.f.includes('.') && isText(el) ? el.dataset.f : null;

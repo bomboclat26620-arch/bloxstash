@@ -14,7 +14,10 @@ const LIB_FILE = path.join(ENGINE, 'library.json');
 try { fs.mkdirSync(PROJECTS, { recursive: true }); } catch { /* read-only disk (the online hub on Vercel never uses local projects) */ }
 
 export const now = () => new Date().toISOString();
-export const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// a file that does not exist gives the default at once; a file being replaced (Windows sharing violation, or caught
+// between writes) is read again a few times, so a save in progress never looks like a missing project
+export const readJSON = (f, d) => { for (let i = 0; i < 6; i++) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code === 'ENOENT' || e.code === 'EISDIR') return d; if (i < 5) pause(15 * (i + 1)); } } return d; };
 export const writeJSON = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', JSON.stringify(v, null, 1)); fs.renameSync(f + '.tmp', f); };
 export const str = (v, max = 4000) => String(v ?? '').slice(0, max);
 export function httpErr(code, msg) { const e = new Error(msg); e.code = code; return e; }

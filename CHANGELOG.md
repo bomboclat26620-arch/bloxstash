@@ -3,6 +3,18 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.7.4 - 2026-12-10
+- Fix: "Story writer failed: ... Connection refused (ECONNREFUSED)" while Groq was connected. Video Maker kept a writer
+  choice from earlier ("Claude Code") in the browser after that option had gone (the Claude Code CLI's local gateway
+  on port 31415 is not running), so requests still went to the CLI. The choice is now reset to Auto when it is no
+  longer offered, and the worker uses the connected Connect AI provider instead of a broken CLI, saying so on the page.
+- Fix: work that looked deleted. Reading a project file while Windows was replacing it could fail for a moment; the
+  project then dropped out of one list read and Video Maker switched to another project. Files being saved are now
+  read again, and Video Maker only lets go of a project after a real "not found".
+- The "New video project" form in Video Maker is kept in this browser while you type and restored after a reload,
+  leaving the page or any redraw; it is cleared only once the project is created.
+- The preview player stops when no project plan is open (it threw errors in the console).
+
 ## v1.7.3 - 2026-12-10
 - Fix: voice generation failed with "python.exe exited with 103: No Python at ...cpython-3.12.16...". The engine's
   Python 3.12.16 had been installed into a sandboxed tool's private file layer, so it was missing from the real disk;

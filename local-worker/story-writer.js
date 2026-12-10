@@ -202,9 +202,16 @@ export async function startStoryWriter(id, action = 'generate', via = 'auto', ns
     const p = getProject(id); p.storyWriter = st; saveProject(p);
     return st;
   }
-  if (route === 'claude-code' && !routes.cli.ready) throw httpErr(503, routes.cli.problem);
+  // the Claude Code CLI was chosen earlier but is not usable now: use the connected provider instead, and say so
+  let routeNote = null;
+  if (route === 'claude-code' && !routes.cli.ready) {
+    const alt = routes.providers.find((x) => x.saved && x.isDefault)?.id || routes.providers.find((x) => x.saved && x.status === 'connected')?.id || routes.providers.find((x) => x.saved)?.id;
+    if (!alt) throw httpErr(503, routes.cli.problem);
+    routeNote = `Claude Code CLI not available (${routes.cli.problem.split('.')[0]}), so ${TEXT_PROVIDERS[alt]?.name || alt} from Connect AI wrote it.`;
+    route = alt;
+  }
   const runId = crypto.randomUUID();
-  const st = { state: 'running', action, route, startedAt: now(), runId, cli: routes.cli.version || null, error: null, diagnostic: null };
+  const st = { state: 'running', action, route, startedAt: now(), runId, cli: routes.cli.version || null, error: null, diagnostic: null, ...(routeNote ? { note: routeNote } : {}) };
   const p = getProject(id); p.storyWriter = st; saveProject(p);
   const ctl = { runId };
   active.set(id, ctl);
