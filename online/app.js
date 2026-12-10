@@ -238,7 +238,7 @@ async function projectPage(id) {
         ${w.state === 'done' ? `<div class="callout ok">New version from ${esc(p.storyMeta?.provider || w.route)} (${esc(w.words)} words)${p.skillsUsed?.used ? `, written with ${esc(p.skillsUsed.used.join(', '))}` : ''}. The previous one is under Versions.</div>` : ''}
         <textarea id="script" ${ed ? '' : 'readonly'} placeholder="${ed ? 'Write the narration here, one line per sentence, or press Write with AI.' : ''}">${esc(unsaved ?? p.script ?? '')}</textarea>
         <p class="fine" id="wc" style="margin-top:6px"></p>
-        ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button></div>` : ''}
+        ${ed ? `<div class="row ai-row"><button data-a="write" data-v="generate" ${w.state === 'running' ? 'disabled' : ''}>✦ Write with AI</button><button class="ghost" data-a="write" data-v="rewrite" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Rewrite</button><button class="ghost" data-a="write" data-v="hook" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Improve hook</button><button class="ghost" data-a="write" data-v="fit" ${!p.durationCheck || w.state === 'running' ? 'disabled' : ''}>Fit length</button><button class="ghost" data-a="write" data-v="dialogue" ${!p.script || w.state === 'running' ? 'disabled' : ''}>Generate dialogue</button><button class="ghost" data-a="save-version" ${p.script ? '' : 'disabled'}>Save version</button><label class="row" style="margin:0"><span class="fine">AI</span><select id="via" style="width:auto"><option value="auto">my default provider</option>${[['openai', 'OpenAI'], ['groq', 'Groq'], ['gemini', 'Google Gemini'], ['anthropic', 'Anthropic API'], ['gateway', 'Third-party gateway']].map(([k, l]) => `<option value="${k}" ${localStorage.getItem('bx.via') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>` : ''}
         ${(p.scriptVersions || []).length ? `<details><summary>Versions (${p.scriptVersions.length})</summary>${p.scriptVersions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="version"><div class="row"><b>v${v.n || i + 1}</b><span class="fine">${new Date(v.at).toLocaleString()} · ${esc(v.source || '')}</span><span class="spacer"></span>${ed ? `<button class="ghost small" data-a="restore" data-i="${i}">Restore</button>` : ''}</div><pre class="v">${esc(v.script)}</pre></div>`).join('')}</details>` : ''}
       </div></section>
       <section class="vm-tab" data-panel="skills" ${vmTab === 'skills' ? '' : 'hidden'}><div class="card skills-box" id="skillsbox"><span class="fine">Loading the installed skills…</span></div></section>
@@ -331,7 +331,7 @@ async function projectPage(id) {
     try {
       if (a === 'delete') { if (!confirm('Delete this project and its videos? This cannot be undone.')) return; await api(`/api/projects/${id}`, 'DELETE'); location.hash = '#/videos'; return; }
       if (a === 'restore') { if (!confirm('Restore this version? The current script is kept as a version.')) return; await api(`/api/projects/${id}/versions/${b.dataset.i}/restore`, 'POST'); }
-      else if (a === 'write') await api(`/api/projects/${id}/write`, 'POST', { action: b.dataset.v });
+      else if (a === 'write') { const via = $('#via')?.value || 'auto'; localStorage.setItem('bx.via', via); await api(`/api/projects/${id}/write`, 'POST', { action: b.dataset.v, via }); }
       else if (a === 'duplicate') { const np = await api(`/api/projects/${id}/duplicate`, 'POST'); toast('Duplicated: story, settings and skills copied'); location.hash = `#/p/${np.id}`; return; }
       else await api(`/api/projects/${id}/${a}`, 'POST');
       toast({ 'approve-story': 'Queued: the render PC makes preview stills next', 'approve-stills': 'Queued: the render PC renders the 3D video next', 'cancel-render': 'Cancelled. Nothing was deleted.', 'cancel-write': 'Cancelled. Nothing was changed.', retry: 'Queued again: the render PC retries the failed stage' }[a] || 'Done');
@@ -342,8 +342,55 @@ async function projectPage(id) {
   if (busy) timer = setInterval(async () => { if (document.activeElement === ta || saveT) return; const q = await api(`/api/projects/${id}`).catch(() => null); if (q && (q.status !== p.status || q.writer?.state !== w.state || JSON.stringify(q.job?.progress) !== JSON.stringify(p.job?.progress))) projectPage(id); }, 5000);
 }
 
+// ---- third-party inference gateway card (settings live on the server; secrets never come back)
+const GW_BADGE = { auth: 'Authentication Failed', forbidden: 'Authentication Failed', unreachable: 'Gateway Unreachable', timeout: 'Gateway Unreachable', model_unavailable: 'Model Unavailable', quota_exhausted: 'Quota exhausted', rate_limit: 'Rate limited', invalid_endpoint: 'Configuration Error', invalid_request: 'Configuration Error', configuration: 'Configuration Error', invalid_response: 'Invalid response' };
+let GWUI = { diag: false, extra: 0, busy: false };
+function gatewayCard(g) {
+  if (!g) return '<div class="card gw-card"><h3>⇄ Third-Party Inference Gateway</h3><p class="fine">Could not load the gateway settings. Reload the page.</p></div>';
+  const st = g.status;
+  const badgeH = GWUI.busy ? '<span class="badge warn">Connecting…</span>' : st?.state === 'connected' && g.saved ? '<span class="badge ok">Connected</span>' : st?.state === 'failed' && g.saved ? `<span class="badge bad">${esc(GW_BADGE[st.kind] || 'Failed')}</span>` : g.sharedAvailable && !g.saved ? '<span class="badge ok">Shared by the owner</span>' : `<span class="badge">Not Connected${g.saved ? ' (not tested)' : ''}</span>`;
+  const head = `<div class="story-head"><h3>⇄ Third-Party Inference Gateway</h3>${badgeH}</div><p class="fine">Connect BloxStash to an external AI inference gateway using a custom endpoint, API key, authentication scheme, and model.</p>`;
+  const policy = g.isOwner ? `<label class="row"><input type="checkbox" id="gwPolicy" ${g.personalAllowed ? 'checked' : ''}> Let members add their own gateway</label>` : '';
+  if (!g.canConfigure) return `<div class="card gw-card">${head}<p class="fine">${g.sharedAvailable ? `The owner shares a gateway with you (model ${esc(g.sharedModel || '?')}). You can use it for stories; you cannot see its key or address.` : 'Only the owner can set up a gateway. The owner can share one or allow members to add their own.'}</p></div>`;
+  const opts = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(v.name || v)}</option>`).join('');
+  const headers = [...g.headers, ...Array.from({ length: GWUI.extra }, () => ({ name: '', secret: false, value: '' }))];
+  return `<div class="card gw-card">${head}
+    <p class="fine"><b>Connection type:</b> Third-Party Inference Gateway (hosted). The website's server calls the gateway, so it needs a public https:// address. A gateway on your own PC (127.0.0.1) can only be used in the PC app.</p>
+    <div class="form-2"><label><span>Gateway Base URL</span><input data-g="base" value="${esc(g.base)}" placeholder="https://gateway.example.com"></label><label><span>API Protocol</span><select data-g="protocol">${opts(g.protocols, g.protocol)}</select></label></div>
+    <div class="form-2"><label><span>Credential Kind</span><select disabled><option>Static API Key</option></select></label><label><span>Gateway API Key</span><input data-g="key" type="password" autocomplete="off" placeholder="${g.saved ? 'saved, ends in ' + esc(g.keyLast4) : 'Enter Gateway API Key'}"></label></div>
+    <div class="form-2"><label><span>Authentication Scheme</span><select data-g="authScheme">${opts(g.authSchemes, g.authScheme)}</select></label><label><span>Custom header name (Custom Header only)</span><input data-g="customHeader" value="${esc(g.customHeader)}"></label></div>
+    <div class="form-2"><label><span>Model</span><span class="row" style="flex-wrap:nowrap"><input data-g="model" list="gwModels" value="${esc(g.model)}" placeholder="model name"><datalist id="gwModels"></datalist><button type="button" class="ghost small" data-a="gw-models" ${g.saved ? '' : 'disabled'}>Refresh Models</button></span></label><label><span>Request Path (blank = protocol default)</span><input data-g="path" value="${esc(g.path)}" placeholder="${esc(g.protocols[g.protocol].path)}"></label></div>
+    <div class="form-3"><label><span>Maximum output tokens</span><input data-g="maxTokens" type="number" min="16" max="64000" value="${g.maxTokens}"></label><label><span>Temperature (empty = not sent)</span><input data-g="temperature" type="number" min="0" max="2" step="0.1" value="${g.temperature ?? ''}"></label><label><span>Model list path</span><input data-g="modelsPath" value="${esc(g.modelsPath)}" placeholder="/v1/models"></label></div>
+    <div class="form-2"><label><span>anthropic-version (Messages only)</span><input data-g="anthropicVersion" value="${esc(g.anthropicVersion)}"></label><label class="row"><input type="checkbox" data-g="stream" ${g.stream ? 'checked' : ''}> My gateway supports streaming</label></div>
+    <span class="eyebrow">Custom Inference Headers</span>
+    ${headers.map((h) => `<div class="row gw-hdr" style="flex-wrap:nowrap"><input class="gh-n" value="${esc(h.name)}" placeholder="X-Custom-Header"><input class="gh-v" ${h.secret ? `type="password" placeholder="${h.saved ? 'saved (type to replace)' : 'secret value'}"` : `value="${esc(h.value || '')}" placeholder="value"`}><label class="row"><input type="checkbox" class="gh-s" ${h.secret ? 'checked' : ''}> secret</label><button type="button" class="ghost small" data-a="gw-rm">Remove</button></div>`).join('') || '<p class="fine">None.</p>'}
+    <button type="button" class="ghost small" data-a="gw-add">ADD HEADER</button>
+    ${g.isOwner ? `<label class="row"><input type="checkbox" data-g="shared" ${g.shared ? 'checked' : ''}> Share with members (workspace gateway; they never see the key)</label>` : ''}${policy}
+    <div class="row" style="margin-top:8px"><button class="small" data-a="gw-save">Save</button><button class="ghost small" data-a="gw-test" ${g.saved ? '' : 'disabled'}>Test Connection</button><button class="ghost small" data-a="gw-diag">View Diagnostics</button><button class="danger small" data-a="gw-delkey" ${g.saved ? '' : 'disabled'}>Delete Key</button></div>
+    ${st?.detail ? `<p class="fine ${st.state === 'failed' ? 'err' : ''}">${esc(st.detail)}</p>` : ''}
+    ${GWUI.diag ? `<pre class="v">Endpoint: ${esc(st?.url || (g.base ? g.base + (g.path || g.protocols[g.protocol].path) : 'not set'))}\nProtocol: ${esc(g.protocols[g.protocol].name)}\nAuthentication: ${esc(g.authScheme)}\nModel: ${esc(g.model || 'not set')}\nLast test: ${st?.at ? esc(new Date(st.at).toLocaleString()) : 'never'}\nResult: ${esc(st?.state || 'not tested')}${st?.kind ? ` (${esc(st.kind)})` : ''}\nHTTP status: ${esc(st?.httpStatus ?? '-')}\nResponse time: ${esc(st?.ms ?? '-')} ms\nLast successful connection: ${g.lastConnected ? esc(new Date(g.lastConnected).toLocaleString()) : 'never'}</pre>` : ''}
+  </div>`;
+}
+function gatewayBody() {
+  const q = (k) => $(`.gw-card [data-g="${k}"]`);
+  const body = Object.fromEntries(['base', 'protocol', 'authScheme', 'customHeader', 'model', 'path', 'maxTokens', 'temperature', 'modelsPath', 'anthropicVersion'].map((k) => [k, q(k).value.trim()]));
+  body.stream = q('stream').checked;
+  if (q('shared')) body.shared = q('shared').checked;
+  if (q('key').value.trim()) body.key = q('key').value.trim();
+  body.headers = [...app.querySelectorAll('.gw-hdr')].map((r) => ({ name: r.querySelector('.gh-n').value.trim(), value: r.querySelector('.gh-v').value, secret: r.querySelector('.gh-s').checked })).filter((h) => h.name);
+  return body;
+}
+async function gatewayAction(a, b) {
+  if (a === 'gw-add') { GWUI.extra++; const box = document.createElement('div'); box.className = 'row gw-hdr'; box.style.flexWrap = 'nowrap'; box.innerHTML = '<input class="gh-n" placeholder="X-Custom-Header"><input class="gh-v" placeholder="value"><label class="row"><input type="checkbox" class="gh-s"> secret</label><button type="button" class="ghost small" data-a="gw-rm">Remove</button>'; b.before(box); GWUI.extra--; return; }
+  if (a === 'gw-rm') { b.closest('.gw-hdr').remove(); return; }
+  if (a === 'gw-diag') { GWUI.diag = !GWUI.diag; return aiPage(); }
+  if (a === 'gw-save') { await api('/api/gateway', 'PUT', gatewayBody()); toast('Gateway saved (key encrypted). Now press Test Connection.'); return aiPage(); }
+  if (a === 'gw-test') { b.textContent = 'Connecting…'; b.disabled = true; const r = await api('/api/gateway/test', 'POST', { model: $('.gw-card [data-g="model"]').value.trim() || undefined }); toast(r.state === 'connected' ? 'Connected' : r.detail); return aiPage(); }
+  if (a === 'gw-models') { b.textContent = 'Loading…'; try { const r = await api('/api/gateway/models'); $('#gwModels').innerHTML = r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(''); toast(`${r.models.length} models listed: pick one in Model, then Save`); } finally { b.textContent = 'Refresh Models'; } return; }
+  if (a === 'gw-delkey') { if (!confirm('Delete the gateway key? Your other providers are not touched.')) return; await api('/api/gateway/key', 'DELETE'); return aiPage(); }
+}
 async function aiPage() {
-  const d = await api('/api/keys');
+  const [d, g] = await Promise.all([api('/api/keys'), api('/api/gateway').catch(() => null)]);
   const card = ([id, pv]) => {
     const k = d.keys[id] || {}; const st = k.status?.state; const gk = d.getKey?.[id];
     const badgeH = k.sharedByOwner ? '<span class="badge ok">Shared by the owner</span>' : st === 'connected' ? '<span class="badge ok">Connected</span>' : st === 'failed' ? '<span class="badge bad">Failed</span>' : k.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not connected</span>';
@@ -359,14 +406,23 @@ async function aiPage() {
   };
   const all = Object.entries(d.providers);
   shell('ai', `<div class="card row ca-saveall"><button data-a="saveall">Save all keys</button><span class="fine">Saves every key you typed on this page in one go. Keys are stored encrypted on the server under your account, so signing out and in again never deletes them, and they are never sent back to any browser (the owner's included). "Connected" appears only after a real request to the provider succeeds.${d.canShare ? ' As owner you can share a key so members use it without seeing it.' : ''}</span></div>
+  <div class="card row"><label class="row" style="margin:0"><span>Default text provider</span><select id="textProv" style="width:auto">${[['auto', 'Automatic (first one with a key)'], ...all.filter(([, v]) => v.text).map(([k, v]) => [k, v.name]), ['gateway', 'Third-Party Inference Gateway']].map(([k, l]) => `<option value="${k}" ${(g?.textProvider || 'auto') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label><span class="fine">Stories, rewrites and Radar use this provider only. Nothing is sent to another one if it fails.</span></div>
   <span class="eyebrow">Story writing</span><div class="grid">${all.filter(([, v]) => v.text).map(card).join('')}</div>
+  <span class="eyebrow" style="margin-top:6px">Third-party gateway</span>${gatewayCard(g)}
   <span class="eyebrow" style="margin-top:6px">Voice and Radar</span><div class="grid">${all.filter(([, v]) => !v.text && !v.social).map(card).join('')}</div>
   <span class="eyebrow" style="margin-top:6px">Social data APIs</span><div class="grid">${all.filter(([, v]) => v.social).map(card).join('')}</div>`);
   const typed = (id) => { const k1 = $(`[data-k="${id}"]`)?.value.trim() || '', k2 = $(`[data-k2="${id}"]`); return k2 ? (k1 && k2.value.trim() ? `${k1}:${k2.value.trim()}` : '') : k1; };
+  onChange = async (e) => {
+    try {
+      if (e.target.id === 'textProv') { await api('/api/prefs', 'PUT', { textProvider: e.target.value }); toast('Default text provider saved'); }
+      if (e.target.id === 'gwPolicy') { await api('/api/gateway/policy', 'PUT', { personal: e.target.checked }); toast(e.target.checked ? 'Members may add their own gateway' : 'Only the owner can set up a gateway'); }
+    } catch (er) { toast(er.message); }
+  };
   const bodyFor = (id) => ({ key: typed(id) || undefined, ...($(`[data-m="${id}"]`) ? { model: $(`[data-m="${id}"]`).value.trim() } : {}), ...($(`[data-s="${id}"]`) ? { shared: $(`[data-s="${id}"]`).checked } : {}) });
   onClick = async (e) => {
     const b = e.target.closest('[data-a]'); if (!b) return; const id = b.dataset.id;
     try {
+      if (b.dataset.a.startsWith('gw-')) { e.preventDefault(); return await gatewayAction(b.dataset.a, b); }
       if (b.dataset.a === 'saveall') {
         b.disabled = true; b.textContent = 'Saving…';
         let n = 0; const errs = [];
@@ -383,7 +439,7 @@ async function aiPage() {
       if (b.dataset.a === 'test') { b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}${r.ms ? ` (${r.ms} ms)` : ''}` : `Not connected: ${r.detail}`); }
       if (b.dataset.a === 'del') { if (!confirm('Delete this key?')) return; await api(`/api/keys/${id}`, 'DELETE'); }
       aiPage();
-    } catch (er) { toast(er.message); if (b.dataset.a === 'models') b.textContent = 'Refresh models'; if (b.dataset.a === 'saveall') { b.disabled = false; b.textContent = 'Save all keys'; } }
+    } catch (er) { toast(er.message); if (b.dataset.a === 'gw-test') { b.textContent = 'Test Connection'; b.disabled = false; } if (b.dataset.a === 'models') b.textContent = 'Refresh models'; if (b.dataset.a === 'saveall') { b.disabled = false; b.textContent = 'Save all keys'; } }
   };
 }
 

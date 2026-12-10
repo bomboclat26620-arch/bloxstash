@@ -21,7 +21,7 @@ const INFO = {
   elevenlabs: { name: 'ElevenLabs', does: 'Narration voice for the Roblox Reels engine (when a project picks ElevenLabs).', placeholder: 'xi-... / sk_...', url: 'https://elevenlabs.io/app/settings/api-keys' },
 };
 const LABEL = { connected: 'CONNECTED', failed: 'NOT CONNECTED', untested: 'Saved, not tested', none: 'Not configured' };
-const KIND = { quota_exhausted: 'No credits or quota left at the provider', billing_restricted: 'Billing restriction at the provider',  auth: 'Authentication failed', forbidden: 'Not allowed', not_found: 'Model unavailable', rate_limit: 'Rate limited', unreachable: 'Provider offline / unreachable', timeout: 'Timed out', provider_error: 'Provider error', invalid_response: 'Invalid response', not_configured: 'Not configured' };
+const KIND = { model_unavailable: 'Model Unavailable', invalid_endpoint: 'Configuration Error (endpoint)', invalid_request: 'Configuration Error (request rejected)', invalid_header: 'Configuration Error (header)', unsupported_protocol: 'Configuration Error (protocol)', configuration: 'Configuration Error', interrupted: 'Connection interrupted', not_configured: 'Not Connected', quota_exhausted: 'No credits or quota left at the provider', billing_restricted: 'Billing restriction at the provider',  auth: 'Authentication failed', forbidden: 'Not allowed', not_found: 'Model unavailable', rate_limit: 'Rate limited', unreachable: 'Provider offline / unreachable', timeout: 'Timed out', provider_error: 'Provider error', invalid_response: 'Invalid response', not_configured: 'Not configured' };
 const FIX = {
   auth: 'Create a new key on the provider site, paste it here, Save, then Test Connection.',
   forbidden: 'Check the key\'s permissions, project or billing plan on the provider site.',
@@ -71,8 +71,7 @@ function draw() {
     <table class="rx-table">${[['Skill Pack', S.skillPack], ['AI Provider', S.aiProvider], ['Story Generator', S.storyGenerator], ['Character Generator', S.characterGenerator], ['3D Renderer', S.renderer], ['Caption Engine', S.captions], ['Video Worker', S.worker]].map(([l, x]) => `<tr><td><b>${l}</b></td><td>${ok(x.ok)}</td><td class="fine">${esc(x.detail)}</td></tr>`).join('')}</table>
     <p class="fine">BloxStash writes stories with the provider you connect here: the worker gives it the installed roblox-in-this-town and roblox-reels skill files as rules. Claude Code is not needed (${esc(S.claudeCode.detail)}). Keys are stored encrypted by the local worker (AES-256-GCM, key from ${esc(encryption)}) and never sent back to the browser, logs or error messages.</p></div>
   <div class="row wrap ca-saveall"><button class="btn" data-a="saveall">Save all keys</button><span class="fine">Saves every key you typed below in one go. Keys are kept encrypted on this PC's worker under your account, so signing out and in again never deletes them.</span></div>
-  <div class="provider-grid">${Object.entries(INFO).map(([id, p]) => card(id, p, providers[id])).join('')}</div>
-  ${gatewayCard()}
+  <div class="provider-grid">${Object.entries(INFO).map(([id, p]) => card(id, p, providers[id])).join('')}${gatewayCard()}</div>
   <div class="card"><h3>Test Generation</h3>
     <p class="fine">Sends your prompt to the provider and shows its real answer, time, model and tokens. One small request (at most 700 output tokens).</p>
     <div class="row wrap"><select id="caGenProv">${saved.map((id) => `<option value="${id}" ${providers[id]?.isDefault ? 'selected' : ''}>${esc(id === 'gateway' ? 'Third-party gateway' : INFO[id].name)}</option>`).join('') || '<option value="">No provider saved</option>'}</select>
@@ -89,11 +88,13 @@ const GW_BLOCK = new Set(['host', 'content-length', 'transfer-encoding', 'connec
 function gatewayCard() {
   const g = A.gw;
   if (!g) return '<div class="card"><h3>Third-party inference gateway</h3><p class="fine">Gateway settings could not be read from the worker. Check that the app is running, then reload.</p></div>';
-  const st = g.status?.state; const badge = st === 'connected' ? '<span class="badge ok">CONNECTED (verified by a real request)</span>' : st === 'failed' ? '<span class="badge bad">' + esc(KIND[g.status.kind] || g.status.kind || 'Failed') + '</span>' : g.saved ? '<span class="badge warn">Saved, not tested</span>' : '<span class="badge">Not configured</span>';
+  const st = g.status?.state; const GWK = { auth: 'Authentication Failed', forbidden: 'Authentication Failed', unreachable: 'Gateway Unreachable', timeout: 'Gateway Unreachable' };
+  const badge = A.busyGw ? '<span class="badge warn">Connecting…</span>' : st === 'connected' && g.saved ? '<span class="badge ok">Connected</span>' : st === 'failed' && g.saved ? '<span class="badge bad">' + esc(GWK[g.status.kind] || KIND[g.status.kind] || 'Failed') + '</span>' : '<span class="badge warn">Not Connected' + (g.saved ? ' (not tested)' : '') + '</span>';
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(typeof v === 'string' ? v : v.name)}</option>`).join('');
   const hdrs = g.headers.map((h, i) => `<div class="row gw-hdr" style="flex-wrap:nowrap"><input data-gh="name" data-i="${i}" value="${esc(h.name)}" placeholder="Header name" style="max-width:200px"><input data-gh="value" data-i="${i}" ${h.secret ? 'type="password" placeholder="' + (h.saved ? 'saved (type to replace)' : 'secret value') + '"' : 'value="' + esc(h.value || '') + '"'} style="flex:1"><label class="row"><input type="checkbox" data-gh="secret" data-i="${i}" ${h.secret ? 'checked' : ''}> secret</label><button class="ghost small" data-a="gw-rmhdr" data-i="${i}">Remove</button></div>`).join('');
   const r = A.gwResult;
-  return `<article class="card provider-card gateway-card"><div class="provider-head"><div><h3>Third-party inference gateway</h3><p>Connect BloxStash to an external AI inference gateway using a custom API endpoint and gateway API key. Local gateway: runs on this computer (127.0.0.1). Hosted gateway: a reachable https:// address.</p></div>${badge}</div>
+  return `<article class="card provider-card gateway-card"><div class="provider-head"><div><h3>⇄ Third-party inference gateway ${g.isDefault ? '<span class="badge ok">Default</span>' : ''}</h3><p>Connect BloxStash to an external AI inference gateway using a custom endpoint, API key, authentication scheme, and model. Connection type: Third-Party Inference Gateway. 127.0.0.1 always means the computer BloxStash runs on.</p></div>${badge}</div>
+    <div class="field"><span>Credential kind</span><p class="fine">Static API key</p></div>
     <div class="field-pair"><label class="field"><span>Connection</span><select data-gw="mode">${opt({ local: 'Local gateway (this computer)', hosted: 'Hosted gateway (https)' }, g.mode)}</select></label>
       <label class="field"><span>Gateway base URL</span><input data-gw="base" value="${esc(g.base)}" placeholder="http://127.0.0.1:31415"></label></div>
     <div class="field-pair"><label class="field"><span>Protocol</span><select data-gw="protocol">${opt(Object.fromEntries(Object.entries(g.protocols).map(([k, v]) => [k, v.name])), g.protocol)}</select></label>
@@ -102,9 +103,12 @@ function gatewayCard() {
       <label class="field"><span>Custom header name (only for Custom header)</span><input data-gw="customHeader" value="${esc(g.customHeader)}" placeholder="X-Gateway-Key"></label></div>
     <div class="field-pair"><label class="field"><span>Gateway API key (static key)</span><input data-gw="key" type="password" autocomplete="off" spellcheck="false" placeholder="${g.saved ? 'saved, ends in ' + esc(g.keyLast4 || '????') + ' (type to replace)' : 'Enter Gateway API Key'}"></label>
       <label class="field"><span>Model</span><div class="row" style="flex-wrap:nowrap"><input data-gw="model" value="${esc(g.model)}" list="gwModels" placeholder="model name"><datalist id="gwModels"></datalist><button class="ghost small" data-a="gw-models" ${g.saved ? '' : 'disabled'}>Refresh models</button></div></label></div>
+    <div class="field-pair"><label class="field"><span>Temperature (empty = not sent)</span><input data-gw="temperature" type="number" min="0" max="2" step="0.1" value="${g.temperature ?? ''}"></label><label class="field"><span>Streaming</span><span class="row"><input type="checkbox" data-gw="stream" ${g.stream ? 'checked' : ''} style="width:auto"> my gateway supports streaming</span></label></div>
+    <div class="field-pair"><label class="field"><span>Model list path (blank = /v1/models)</span><input data-gw="modelsPath" value="${esc(g.modelsPath || '')}"></label><label class="field"><span>anthropic-version (Messages only)</span><input data-gw="anthropicVersion" value="${esc(g.anthropicVersion || '')}"></label></div>
     <div class="field-pair"><label class="field"><span>Maximum output tokens</span><input data-gw="maxTokens" type="number" min="16" max="64000" value="${g.maxTokens}"></label><div class="field"><span>Encryption</span><p class="fine">${esc(g.encryption || 'encrypted')}. The key is never sent back to the browser.</p></div></div>
     <div class="field"><span>Additional headers</span>${hdrs || '<p class="fine">None.</p>'}<button class="ghost small" data-a="gw-addhdr">ADD HEADER</button><p class="fine">Secret header values are stored encrypted and shown as "saved". x-api-key, Authorization, Host, Cookie and similar headers cannot be added here.</p></div>
-    <div class="row wrap" style="margin-top:8px"><button class="small" data-a="gw-save">Save gateway</button><button class="ghost small" data-a="gw-test" ${g.saved ? '' : 'disabled'}>TEST GATEWAY CONNECTION</button><button class="ghost small" data-a="gw-default" ${g.saved ? '' : 'disabled'}>Use as default text provider</button><button class="danger small" data-a="gw-delete" ${g.saved ? '' : 'disabled'}>Remove gateway</button></div>
+    <div class="row wrap" style="margin-top:8px"><button class="small" data-a="gw-save">Save gateway</button><button class="ghost small" data-a="gw-test" ${g.saved ? '' : 'disabled'}>TEST GATEWAY CONNECTION</button><button class="ghost small" data-a="gw-default" ${g.saved ? '' : 'disabled'}>Use as default text provider</button><button class="ghost small" data-a="gw-diag">View Diagnostics</button><button class="danger small" data-a="gw-delkey" ${g.saved ? '' : 'disabled'}>Delete Key</button></div>
+    ${A.gwDiag ? `<pre class="ca-result">Endpoint: ${esc(g.status?.url || g.base + (g.path || g.protocols[g.protocol].path))}\nProtocol: ${esc(g.protocols[g.protocol].name)}\nAuthentication: ${esc(g.authScheme)}\nModel: ${esc(g.model || 'not set')}\nLast test: ${g.status?.at ? new Date(g.status.at).toLocaleString() : 'never'}\nResult: ${esc(g.status?.state || 'not tested')}${g.status?.kind ? ' (' + esc(g.status.kind) + ')' : ''}\nHTTP status: ${esc(g.status?.httpStatus ?? '—')}\nResponse time: ${g.status?.ms ?? '—'} ms\nLast successful connection: ${g.lastConnected ? new Date(g.lastConnected).toLocaleString() : 'never'}\nKey: ${g.saved ? 'saved, ends in ' + esc(g.keyLast4 || '') : 'not saved'}</pre>` : ''}
     ${g.hosted ? '<p class="callout">Hosted gateway: BloxStash\'s server sends requests to this address. Use https. Only you can use this gateway key.</p>' : '<p class="fine">Local gateway: only BloxStash running on this computer can reach 127.0.0.1. A cloud deployment of BloxStash cannot use your local gateway; use a hosted gateway there.</p>'}
     ${r ? `<pre class="ca-result ${r.state === 'connected' ? 'ok' : 'bad'}">${r.state === 'connected' ? 'GATEWAY CONNECTED\n' + esc(r.detail) + '\nResponse time: ' + r.ms + ' ms' : 'GATEWAY STATUS: ' + esc(KIND[r.kind] || r.kind) + '\n' + esc(r.detail)}</pre>` : (g.status?.detail ? `<p class="fine">Last test: ${esc(g.status.detail)}${g.status.at ? ' · ' + new Date(g.status.at).toLocaleString() : ''}</p>` : '')}
   </article>`;
@@ -148,7 +152,7 @@ function gwForm() {
     const value = row.querySelector('[data-gh="value"]').value;
     return { name: row.querySelector('[data-gh="name"]').value.trim(), secret, ...(secret ? (value ? { value } : {}) : { value }) };
   });
-  const body = { mode: q('[data-gw="mode"]').value, base: q('[data-gw="base"]').value.trim(), protocol: q('[data-gw="protocol"]').value, path: q('[data-gw="path"]').value.trim(), authScheme: q('[data-gw="authScheme"]').value, customHeader: q('[data-gw="customHeader"]').value.trim(), model: q('[data-gw="model"]').value.trim(), maxTokens: Number(q('[data-gw="maxTokens"]').value), headers };
+  const body = { mode: q('[data-gw="mode"]').value, base: q('[data-gw="base"]').value.trim(), protocol: q('[data-gw="protocol"]').value, path: q('[data-gw="path"]').value.trim(), authScheme: q('[data-gw="authScheme"]').value, customHeader: q('[data-gw="customHeader"]').value.trim(), model: q('[data-gw="model"]').value.trim(), maxTokens: Number(q('[data-gw="maxTokens"]').value), temperature: q('[data-gw="temperature"]').value, stream: q('[data-gw="stream"]').checked, modelsPath: q('[data-gw="modelsPath"]').value.trim(), anthropicVersion: q('[data-gw="anthropicVersion"]').value.trim(), headers };
   const key = q('[data-gw="key"]').value.trim(); if (key) body.key = key;
   return body;
 }
@@ -208,9 +212,11 @@ async function onClick(e) {
     } else if (b.dataset.a === 'gw-default') {
       await api('/api/ai/providers/gateway', { method: 'PUT', body: { isDefault: true } }); A.ui.toast('Third-party gateway is now the default text provider');
       A.data = await api('/api/ai/providers');
-    } else if (b.dataset.a === 'gw-delete') {
-      if (!confirm('Remove the gateway? Its saved key and secret headers are deleted from this PC.')) return;
-      A.gw = await api('/api/ai/gateway', { method: 'DELETE' }); A.gwResult = null; A.ui.toast('Gateway removed; key deleted');
+    } else if (b.dataset.a === 'gw-diag') {
+      A.gwDiag = !A.gwDiag; return draw();
+    } else if (b.dataset.a === 'gw-delkey') {
+      if (!confirm('Delete the gateway key? The key and secret header values are removed from this PC. Your other providers are not touched.')) return;
+      A.gw = await api('/api/ai/gateway/key', { method: 'DELETE' }); A.gwResult = null; A.ui.toast('Gateway key deleted');
     } else if (b.dataset.a === 'gen') {
       const provider = val('#caGenProv'), prompt = val('#caGenPrompt'), model = val('#caGenModel');
       A.genPrompt = prompt; A.busy.gen = true; A.gen = null; draw();

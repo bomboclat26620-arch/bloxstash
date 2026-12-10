@@ -533,7 +533,7 @@ function writerHTML(p) {
   if (V.via !== 'auto' && !(usable.some((x) => x.id === V.via) || (V.via === 'claude-code' && r?.cli?.ready))) { V.via = 'auto'; localStorage.setItem('vm.via', 'auto'); }
   const routeSel = `<select id="vmVia" title="AI provider for this story">${opt([['auto', `AI provider: ${usable.find((x) => x.isDefault)?.name || usable[0]?.name || 'none connected'} (default)`], ...usable.map((x) => [x.id, `${x.name}${x.status === 'connected' ? '' : ' (not tested)'}`]), ...(r?.cli?.ready ? [['claude-code', 'Claude Code (developer option)']] : [])], V.via || 'auto')}</select>`;
   let state = '';
-  if (running) state = `<p class="callout">Writing (${esc(w.route === 'claude-code' ? 'Claude Code, loading the skills' : (w.route || ''))}) since ${new Date(w.startedAt).toLocaleTimeString()}… Your premise, script and settings stay as they are until a valid new version arrives. <button class="btn tiny danger" data-a="cancelwrite">Cancel generation</button></p>`;
+  if (running) state = `<p class="callout">Writing (${esc(w.route === 'claude-code' ? 'Claude Code, loading the skills' : (w.route || ''))}) since ${new Date(w.startedAt).toLocaleTimeString()}… Your premise, script and settings stay as they are until a valid new version arrives. <button class="btn tiny danger" data-a="cancelwrite">Cancel generation</button></p>${w.partial ? `<details open><summary class="fine">Arriving from the gateway (not saved until complete)</summary><pre class="vm-old">${esc(w.partial)}</pre></details>` : ''}`;
   else if (w?.state === 'failed' || w?.state === 'interrupted') {
     const d = w.diagnostic || { cause: w.error, details: '', possibleCauses: [], actions: [] };
     state = `<div class="callout bad vm-diag"><b>STORY GENERATION FAILED</b>

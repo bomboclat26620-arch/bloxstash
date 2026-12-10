@@ -27,6 +27,7 @@ import { chat, testProvider, listModels, TEXT_PROVIDERS, causeOf } from '../loca
 import { makeRadar, RADAR_SCHEMA, CATEGORIES } from './radar.mjs';
 import { radarBrief } from '../local-worker/radar-brief.js';
 import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
+import { makeGatewayHub } from './gateway-hub.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
 
@@ -55,6 +56,7 @@ const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code
 let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
+let gwHub;
 let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null, schemaHash = null, schemaFresh = false;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase(), OWNER_NAME = String(process.env.OWNER_DISPLAY_NAME || '').trim();
@@ -101,6 +103,8 @@ async function boot() {
   radar = makeRadar({ db, keyFor, chatFor });
   if (!schemaFresh) for (const stmt of WORKSPACE_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   ws = makeWorkspace({ db, libSnapshot, metaGet });
+  // test-only: one local stand-in gateway origin (never on Vercel)
+  gwHub = makeGatewayHub({ db, enc, dec, metaGet, metaSet, testOrigin: !VERCEL && process.env.BX_GATEWAY_TEST_ORIGIN ? process.env.BX_GATEWAY_TEST_ORIGIN : null });
   if (!schemaFresh) for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   // test-only YouTube endpoints (never on Vercel)
   social = makeSocial({ db, enc, dec, store, google, chatFor, prefsGet, testBase: !VERCEL && process.env.BX_YT_TEST_BASE ? process.env.BX_YT_TEST_BASE : null });
@@ -189,13 +193,27 @@ async function prefsGet(u) { const r = await db.one('SELECT prefs FROM user_pref
 async function prefsSet(u, patch) { const cur = await prefsGet(u), next = { ...cur, ...patch }; await db.q('INSERT INTO user_prefs(user_id,prefs) VALUES($1,$2) ON CONFLICT (user_id) DO UPDATE SET prefs=excluded.prefs', [u.id, JSON.stringify(next)]); return next; }
 
 /** one AI request with the member's own key (or the owner's shared key), first text provider that has one */
-async function chatFor(u, { system, user }) {
-  for (const id of Object.keys(TEXT_PROVIDERS)) {
-    const k = await keyFor(u, id); if (!k) continue;
-    try { return { text: await chat(id, { system, user, key: k.key, model: k.model || undefined, base: AI_TEST_BASE }), route: TEXT_PROVIDERS[id].name }; }
-    catch (e) { throw err(502, `${TEXT_PROVIDERS[id].name}: ${e.message}`.slice(0, 300)); }
+// The member's chosen default provider, and only that one, when set; otherwise the first provider that has a key.
+async function textPick(u, via) {
+  const chosen = via && via !== 'auto' ? via : (await prefsGet(u)).textProvider || null;
+  for (const id of chosen ? [chosen] : Object.keys(TEXT_PROVIDERS)) {
+    if (!TEXT_PROVIDERS[id]) continue;
+    if (id === 'gateway') { const g = await gwHub.pick(u); if (g) return { id, model: g.config.model, chosen }; continue; }
+    const k = await keyFor(u, id); if (k) return { id, ...k, chosen };
   }
-  throw err(409, 'Add an OpenAI, Groq, Gemini or Anthropic key in Connect AI first (or ask the owner to share one).');
+  return { id: null, chosen };
+}
+const noProvider = (chosen) => (chosen ? `${TEXT_PROVIDERS[chosen]?.name || chosen} is your chosen provider but has no saved key here. Add it in Connect AI or choose another provider (nothing was sent anywhere else).` : 'Add an OpenAI, Groq, Gemini, Anthropic or gateway key in Connect AI first (or ask the owner to share one).');
+async function textRun(u, pick, { system, user, signal }) {
+  if (pick.id === 'gateway') { const r = await gwHub.chat(u, { system, user, signal }); return { text: r.text, model: r.model, label: `Third-party gateway, ${r.scope}, model ${r.model}` }; }
+  const text = await chat(pick.id, { base: AI_TEST_BASE, system, user, key: pick.key, model: pick.model || undefined, signal });
+  return { text, model: pick.model || TEXT_PROVIDERS[pick.id].model, label: `${TEXT_PROVIDERS[pick.id].name}, model ${pick.model || TEXT_PROVIDERS[pick.id].model}` };
+}
+async function chatFor(u, { system, user }) {
+  const pick = await textPick(u);
+  if (!pick.id) throw err(409, noProvider(pick.chosen));
+  try { const r = await textRun(u, pick, { system, user }); return { text: r.text, route: r.label }; }
+  catch (e) { throw err(502, `${TEXT_PROVIDERS[pick.id].name}: ${e.message}`.slice(0, 300)); }
 }
 const OTHER_PROVIDERS = { elevenlabs: { name: 'ElevenLabs', model: null, note: 'Voice (text to speech)' }, youtube: { name: 'YouTube Data API', model: null, note: 'Radar search (free key, 10,000 units a day)' }, ...Object.fromEntries(Object.entries(DATA_APIS).map(([k, v]) => [k, { name: v.name, model: null, note: v.note, social: true, fields: v.fields || null }])) };
 async function testYouTube(key) {
@@ -208,11 +226,9 @@ async function testYouTube(key) {
 
 async function startWriter(u, p, action, via) {
   if (p.data.writer?.state === 'running' && runs.has(p.id)) throw err(409, 'The story writer is already running for this project.');
-  const order = via && via !== 'auto' ? [via] : Object.keys(TEXT_PROVIDERS);
-  let pick = null;
-  for (const id of order) { const k = await keyFor(u, id); if (k) { pick = { id, ...k }; break; } }
-  if (!pick) {
-    p.data.writer = { state: 'failed', action, at: now(), diagnostic: { kind: 'not_configured', cause: causeOf('not_configured'), details: 'Add an OpenAI, Groq, Gemini or Anthropic key in Connect AI (or ask the owner to share one).', possibleCauses: [], actions: ['Open Connect AI'] } };
+  const pick = await textPick(u, via);
+  if (!pick.id) {
+    p.data.writer = { state: 'failed', action, at: now(), diagnostic: { kind: 'not_configured', cause: causeOf('not_configured'), details: noProvider(pick.chosen), possibleCauses: [], actions: ['Open Connect AI'] } };
     return saveP(p);
   }
   const runId = crypto.randomUUID();
@@ -232,11 +248,12 @@ async function startWriter(u, p, action, via) {
   const work = (async () => {
     let result;
     try {
-      const text = await chat(pick.id, { base: AI_TEST_BASE, system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), key: pick.key, model: pick.model || undefined, signal: ac.signal });
+      const reply = await textRun(u, pick, { system, user: brief({ ...p.data, castIds: p.data.castIds || [] }, action, lib), signal: ac.signal });
+      const text = reply.text;
       let json = null; try { json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { /* checked */ }
       const script = String(json?.script || '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n');
       if (script.split('\n').length < 8 || script.split(/\s+/).length < 120) throw Object.assign(new Error('The answer was not a usable script.'), { kind: 'invalid_response' });
-      result = { ok: true, script, json };
+      result = { ok: true, script, json, label: reply.label, model: reply.model };
     } catch (e) { result = { ok: false, kind: e.kind || 'invalid_response', message: e.message }; }
     if (!SERVERLESS && runs.get(p.id)?.runId !== runId) return; // cancelled or superseded: never write
     runs.delete(p.id);
@@ -244,7 +261,7 @@ async function startWriter(u, p, action, via) {
     if (fresh.data.writer?.runId !== runId || fresh.data.writer?.state !== 'running') return; // cancelled (saved state) or superseded
     if (result.ok) {
       if (fresh.data.script) fresh.data.scriptVersions = [...(fresh.data.scriptVersions || []), { n: (fresh.data.scriptVersions || []).length + 1, at: now(), script: fresh.data.script, source: `before ${action}` }].slice(-30);
-      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, used: pack.skills, files: pack.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts, at: now() }, storyMeta: { provider: `${TEXT_PROVIDERS[pick.id].name} with skill files`, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
+      Object.assign(fresh.data, { script: result.script, skillsUsed: { selected, used: pack.skills, files: pack.files, detail: pack.detail, skipped: pack.skipped, conflicts: pack.conflicts, at: now() }, storyMeta: { provider: `${result.label}, with skill files`, model: result.model, planted: result.json.planted_details, hook: result.json.hook_check, files: pack.files }, writer: { state: 'done', action, route: pick.id, finishedAt: now(), words: result.script.split(/\s+/).length } });
       if (['story_approved'].includes(fresh.status)) fresh.status = 'draft';
     } else fresh.data.writer = { state: 'failed', action, route: pick.id, finishedAt: now(), diagnostic: { kind: result.kind, cause: causeOf(result.kind), details: result.message, possibleCauses: [], actions: ['Retry', 'Open Connect AI'] } };
     await saveP(fresh).catch(() => {});
@@ -384,7 +401,7 @@ async function apiRoutes(req, res, url, u) {
   }
   if ((x = p.match(/^\/api\/projects\/([\w-]+)\/(write|cancel-write|approve-story|approve-stills|cancel-render|save-version|duplicate|retry)$/)) && m === 'POST') {
     editor(); const b = await body(req); const pr = await getP(u, x[1], true); const a = x[2];
-    if (a === 'write') { await startWriter(u, pr, ['generate', 'rewrite', 'hook', 'fit'].includes(b.action) ? b.action : 'generate', b.via); return send(res, 200, await view(u, await loadP(pr.id))); }
+    if (a === 'write') { await startWriter(u, pr, ['generate', 'rewrite', 'hook', 'fit', 'dialogue'].includes(b.action) ? b.action : 'generate', b.via); return send(res, 200, await view(u, await loadP(pr.id))); }
     if (a === 'cancel-write') { runs.get(pr.id)?.ac.abort(); runs.delete(pr.id); /* serverless: the saved "cancelled" state stops the run from writing */ if (pr.data.writer?.state === 'running') { pr.data.writer = { ...pr.data.writer, state: 'cancelled', finishedAt: now() }; await saveP(pr); } return send(res, 200, await view(u, pr)); }
     if (a === 'save-version') { if (!pr.data.script) throw err(409, 'No script yet.'); pr.data.scriptVersions = [...(pr.data.scriptVersions || []), { n: (pr.data.scriptVersions || []).length + 1, at: now(), script: pr.data.script, source: 'saved by you' }].slice(-30); return send(res, 200, await view(u, await saveP(pr))); }
     if (a === 'approve-story') {
@@ -429,6 +446,7 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/prefs' && m === 'PUT') {
     const b = await body(req), patch = {};
     if ('theme' in b) patch.theme = b.theme === 'light' ? 'light' : 'dark';
+    if ('textProvider' in b) { if (b.textProvider !== 'auto' && !TEXT_PROVIDERS[b.textProvider]) throw err(400, 'Unknown text provider.'); patch.textProvider = b.textProvider === 'auto' ? null : b.textProvider; }
     if ('zone' in b) { try { new Intl.DateTimeFormat('en', { timeZone: STR(b.zone, 60) }); patch.zone = STR(b.zone, 60); } catch { throw err(400, 'Unknown time zone.'); } }
     if ('defaultSkills' in b) { if (!Array.isArray(b.defaultSkills) || !b.defaultSkills.length) throw err(400, 'Select at least one skill.'); const known = await knownSkills(); patch.defaultSkills = skillSelection(b.defaultSkills.filter((x) => known.includes(x))); if (!patch.defaultSkills.length) throw err(400, 'Select at least one installed skill.'); }
     return send(res, 200, await prefsSet(u, patch));
@@ -552,6 +570,13 @@ async function apiRoutes(req, res, url, u) {
     });
   }
   // Connect AI (per person)
+  // ---- third-party inference gateway (settings are per member; the owner may share one; secrets never return)
+  if (p === '/api/gateway' && m === 'GET') return send(res, 200, { ...(await gwHub.view(u)), textProvider: (await prefsGet(u)).textProvider || 'auto' });
+  if (p === '/api/gateway' && m === 'PUT') return send(res, 200, await gwHub.save(u, await body(req)));
+  if (p === '/api/gateway/key' && m === 'DELETE') return send(res, 200, await gwHub.deleteKey(u));
+  if (p === '/api/gateway/test' && m === 'POST') { if (u.role === 'viewer') throw err(403, 'Viewers cannot test the gateway.'); return send(res, 200, await gwHub.test(u, STR((await body(req)).model, 120))); }
+  if (p === '/api/gateway/models' && m === 'GET') { if (u.role === 'viewer') throw err(403, 'Viewers cannot list models.'); try { return send(res, 200, { models: await gwHub.models(u) }); } catch (e) { throw err(Number.isInteger(e.code) ? e.code : 502, e.message); } }
+  if (p === '/api/gateway/policy' && m === 'PUT') return send(res, 200, await gwHub.setPolicy(u, (await body(req)).personal));
   if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).filter(([k]) => k !== 'gateway').map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
   if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');

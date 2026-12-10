@@ -43,6 +43,13 @@ const CAUSE = {
   provider_error: 'The provider had an internal error or is unavailable.',
   invalid_response: 'The provider answered with something that is not a usable response.',
   not_configured: 'No API key is saved for this provider.',
+  model_unavailable: 'The model is not available.',
+  invalid_endpoint: 'The endpoint address or path is wrong.',
+  invalid_request: 'The provider rejected the request format (check the protocol).',
+  invalid_header: 'A configured header is not usable.',
+  unsupported_protocol: 'That API protocol is not supported.',
+  configuration: 'The settings are incomplete.',
+  interrupted: 'The connection was interrupted before the answer was complete.',
   cancelled: 'The request was cancelled.',
 };
 export const causeOf = (kind) => CAUSE[kind] || 'Unknown error';
@@ -142,14 +149,14 @@ function countUsage(id, ns, usage) {
 }
 
 /** one request to the provider: { text, usage: { input, output }, model, ms } (usage counted, daily limit enforced) */
-export async function chatFull(id, { system, user, model, signal, timeoutMs = 120000, ns = null, key: directKey = null, base = null, json = true, maxTokens = 16000 }) {
+export async function chatFull(id, { system, user, model, signal, timeoutMs = 120000, ns = null, key: directKey = null, base = null, json = true, maxTokens = 16000, onDelta = null }) {
   const key = keyOr(id, ns, directKey);
   const { u, limit } = directKey ? { u: {}, limit: 0 } : usageOf(id, ns); // own key: no PC usage store (read-only disk online)
   if (!directKey && limit > 0 && (u.dayRequests || 0) >= limit) throw new ProviderError('rate_limit', `Daily limit reached: ${limit} requests to ${TEXT_PROVIDERS[id]?.name || id} today (set in Connect AI). Nothing was sent.`);
   const t0 = Date.now();
   let out;
   if (id === 'gateway') {
-    try { out = await gatewayChat({ system, user, model, maxTokens, timeoutMs, signal, ns, base }); } catch (e) { throw e.kind ? new ProviderError(e.kind, e.message, { status: e.status }) : e; }
+    try { out = await gatewayChat({ system, user, model, maxTokens, timeoutMs, signal, ns, onDelta }); } catch (e) { throw e.kind ? new ProviderError(e.kind, e.message, { status: e.status }) : e; }
   } else if (id === 'anthropic') {
     try { const r = await anth.message(key, { system, user, model, signal, timeoutMs, json, maxTokens }); out = { text: r.text, usage: r.usage, model: r.model }; }
     catch (e) { throw e.kind ? new ProviderError(e.kind, e.message) : anthErr(e); }

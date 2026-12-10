@@ -3,6 +3,19 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.9.0 - 2026-12-10
+- Third-party inference gateway on the website too: Connect AI card (base URL, static API key, x-api-key / Bearer /
+  custom header, secret custom headers, protocol, model with Refresh Models, request path, tokens, temperature,
+  streaming), Save, Test Connection (a real request), View Diagnostics, Delete Key. Keys are AES-256-GCM encrypted.
+- Website security: only public https addresses (checked again at connect time, so DNS cannot point inside), no
+  redirects; the owner sets up gateways and may share one or allow members to add their own; members never see a
+  shared gateway's address or key; changing the address requires typing the key again.
+- New protocol: OpenAI Responses. Streaming for all three protocols (the PC app shows the text arriving; an
+  interrupted stream is never saved).
+- Fix: a gateway base URL with its own path (for example /api/gateway) was cut to the host name.
+- Default text provider on the website, a provider choice next to Write with AI, and Generate dialogue. A chosen
+  provider is never silently replaced by another (PC post text now follows the default too).
+
 ## v1.8.1 - 2026-12-10
 - Fix: "1 caption(s) outside the Shorts safe zone: CREATING A VIBRANT". The line-break layout measured text at normal
   size while the check looks at the largest size of the caption pop (plus outline and shadow), so a 3-word line could
