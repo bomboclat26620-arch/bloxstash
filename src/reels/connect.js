@@ -105,19 +105,19 @@ function routerCard() {
   const pr = rt.prefs, ids = [...new Set([...pr.order, ...Object.keys(rt.providers)])].filter((id) => rt.providers[id]);
   const cls = (s) => (s === 'Connected' ? 'ok' : s === 'Not Connected' || s === 'Saved, not tested' ? '' : 'bad');
   return `<div class="card" id="rtCard"><h3>Automatic AI provider switching <span class="badge ${pr.auto ? 'ok' : ''}">${pr.auto ? 'ON' : 'OFF'}</span></h3>
-    <label class="row wrap"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''}> Switch automatically when a provider has no quota, rejects its key or is offline</label>
+    <label class="row wrap"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''}> Switch automatically to another connected AI when one has no quota, rejects its key or is offline (it can use one that charges you)</label>
     <label class="field"><span>Primary provider</span><select data-r="primary"><option value="">First connected one</option>${ids.filter((id) => rt.providers[id].configured).map((id) => `<option value="${id}" ${pr.primary === id ? 'selected' : ''}>${esc(rt.providers[id].name)}</option>`).join('')}</select></label>
-    <table class="rx-table"><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>May be used as fallback</th><th>Free for me</th></tr>
+    <table class="rx-table"><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>Free for me</th></tr>
     ${ids.map((id, i) => { const v = rt.providers[id]; return `<tr data-p="${id}"><td><button class="btn tiny ghost" data-a="rt-up" ${i ? '' : 'disabled'} aria-label="Move up">↑</button> <button class="btn tiny ghost" data-a="rt-down" ${i < ids.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button></td><td>${esc(v.name)}</td><td><span class="badge ${cls(v.status)}">${esc(v.status)}</span>${v.detail && v.status !== 'Connected' ? `<br><small class="fine">${esc(v.detail.slice(0, 120))}</small>` : ''}</td>
-      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="fallback" ${pr.fallback.includes(id) ? 'checked' : ''}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table>
-    <label class="row wrap"><input type="checkbox" data-r="confirmPaid" ${pr.confirmPaid ? 'checked' : ''}> Ask me before switching to a provider that may charge money (only ones marked "Free for me" are used without asking)</label>
+      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table>
+    <label class="row wrap"><input type="checkbox" data-r="freeOnly" ${pr.freeOnly ? 'checked' : ''}> Only switch to providers I marked "Free for me"</label>
     <div class="field-pair"><label class="field"><span>Max output tokens per request (0 = default)</span><input type="number" min="0" data-r="maxTokens" value="${pr.maxTokens}"></label><label class="field"><span>Max reported tokens a month (0 = no limit)</span><input type="number" min="0" data-r="monthlyTokens" value="${pr.monthlyTokens}"></label></div>
     <p class="fine">${esc(rt.quota)} Daily request limits are set on each provider card. A request that times out or is cut off is never sent again by itself, because the provider may already have charged for it.</p></div>`;
 }
 async function saveRouter() {
   const box = A.root.querySelector('#rtCard'), rows = [...box.querySelectorAll('tr[data-p]')], on = (k) => rows.filter((x) => x.querySelector(`[data-r="${k}"]`).checked).map((x) => x.dataset.p);
   const v = (k) => box.querySelector(`[data-r="${k}"]`);
-  const body = { auto: v('auto').checked, confirmPaid: v('confirmPaid').checked, order: rows.map((x) => x.dataset.p), disabled: rows.filter((x) => !x.querySelector('[data-r="use"]').checked).map((x) => x.dataset.p), fallback: on('fallback'), free: on('free'), maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
+  const body = { auto: v('auto').checked, freeOnly: v('freeOnly').checked, order: rows.map((x) => x.dataset.p), disabled: rows.filter((x) => !x.querySelector('[data-r="use"]').checked).map((x) => x.dataset.p), free: on('free'), maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
   if ((v('primary').value || null) !== A.rt.prefs.primary) body.primary = v('primary').value || null;
   try { await api('/api/ai/router', { method: 'PUT', body }); A.ui.toast('AI switching settings saved'); } catch (e) { A.ui.toast(e.message); }
   await load();

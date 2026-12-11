@@ -30,7 +30,7 @@ export function makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor
   async function savePrefs(u, b) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot change AI settings.');
     const ids = await idsFor(u);
-    if (ids.indexOf('gateway') < 0 && [b.primary, ...(b.order || []), ...(b.fallback || [])].includes('gateway')) throw err(403, 'You do not have access to that provider.');
+    if (ids.indexOf('gateway') < 0 && [b.primary, ...(b.order || []), ...(b.free || [])].includes('gateway')) throw err(403, 'You do not have access to that provider.');
     const next = cleanPrefs(b, await prefsOf(u), ids);
     await prefsSet(u, { router: next, textProvider: next.primary });
     return next;
@@ -91,7 +91,7 @@ export function makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor
       [crypto.randomUUID(), now(), u.id, projectId, task, p.first, row.used || null, row.model || null, row.status, row.kind || null, JSON.stringify(row.attempts || []).slice(0, 4000), row.input ?? null, row.output ?? null]);
     try {
       const out = await route({
-        first: p.first, fallbacks: p.fallbacks, manual: !!requested, signal,
+        first: p.first, fallbacks: p.fallbacks, manual: !!requested, signal, nameOf: (id) => names[id] || id,
         isBlocked: async (id) => { const h = await healthOf(u, id); return h && Number(h.until_ms) > Date.now() ? { kind: h.kind, message: `Skipped: ${statusLabel(h.kind)} a moment ago.` } : null; },
         onFail: async (id, f) => { if (!['limit', 'not_configured', 'cancelled'].includes(f.kind)) await setHealth(u, id, f); },
         call: async (id) => {

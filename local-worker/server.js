@@ -208,7 +208,7 @@ route('GET', /^\/api\/ai\/router$/, (req) => { const v = routerView(req.user?.id
 route('PUT', /^\/api\/ai\/router$/, async (req) => {
   const b = await json(req);
   if (req.user?.role === 'viewer') throw httpErr(403, 'Viewers cannot change AI settings.');
-  if (!mayGateway(req) && [b.primary, ...(b.order || []), ...(b.fallback || [])].includes('gateway')) throw httpErr(403, 'You do not have access to that provider.');
+  if (!mayGateway(req) && [b.primary, ...(b.order || []), ...(b.free || [])].includes('gateway')) throw httpErr(403, 'You do not have access to that provider.');
   const v = saveRouterPrefs(b, req.user?.id || null);
   return { ...v, providers: withoutGateway(req, v.providers) };
 });

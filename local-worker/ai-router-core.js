@@ -3,7 +3,9 @@
 // the caller supplies `call(providerId)` and keeps health, usage and logs.
 //
 // Rules:
-//   - the chosen provider goes first; others are used only when automatic switching is ON and the member allowed them
+//   - the chosen provider goes first; when automatic switching is ON every other connected provider the member has not
+//     turned off is a backup ("only free ones" narrows that to providers the member marked free)
+//   - a provider that just failed is not asked first again, but it is still asked when nothing else could answer
 //   - temporary rate limit: wait (Retry-After, else 2 s then 4 s) and try the same provider again, at most twice
 //   - quota / credits / billing / key / model problems: never retry that provider; try the next allowed one
 //   - a timeout, an interrupted stream or an unreadable answer: STOP. The provider may already have processed (and
@@ -38,13 +40,13 @@ export const blockedUntil = (f, now = Date.now()) => {
   return 0;
 };
 
-export const DEFAULT_PREFS = { auto: false, primary: null, order: [], disabled: [], fallback: [], free: [], confirmPaid: true, maxPerDay: 0, maxTokens: 0, monthlyTokens: 0 };
+export const DEFAULT_PREFS = { auto: false, primary: null, order: [], disabled: [], free: [], freeOnly: false, maxPerDay: 0, maxTokens: 0, monthlyTokens: 0 };
 export function cleanPrefs(b = {}, cur = DEFAULT_PREFS, ids = []) {
   const out = { ...DEFAULT_PREFS, ...cur };
   const list = (v) => [...new Set((Array.isArray(v) ? v : []).filter((x) => ids.includes(x)))];
-  for (const k of ['auto', 'confirmPaid']) if (k in b) out[k] = !!b[k];
+  for (const k of ['auto', 'freeOnly']) if (k in b) out[k] = !!b[k];
   if ('primary' in b) out.primary = ids.includes(b.primary) ? b.primary : null;
-  for (const k of ['order', 'disabled', 'fallback', 'free']) if (k in b) out[k] = list(b[k]);
+  for (const k of ['order', 'disabled', 'free']) if (k in b) out[k] = list(b[k]);
   for (const k of ['maxPerDay', 'maxTokens', 'monthlyTokens']) if (k in b) { const n = Math.round(Number(b[k]) || 0); out[k] = Math.max(0, Math.min(1e9, n)); }
   return out;
 }
@@ -57,27 +59,29 @@ export function plan({ prefs, available, requested = null, disabledByOwner = [] 
   const usable = (id) => !prefs.disabled.includes(id) && !disabledByOwner.includes(id);
   const ordered = [...new Set([...prefs.order, ...available])].filter((id) => available.includes(id));
   const first = requested || prefs.primary || ordered.find(usable) || null;
-  const others = ordered.filter((id) => id !== first && usable(id) && prefs.fallback.includes(id));
-  // "confirm before paid fallback": only providers the member marked as free of charge are used without asking
-  const fallbacks = !prefs.auto ? [] : prefs.confirmPaid ? others.filter((id) => prefs.free.includes(id)) : others;
-  const needConfirm = prefs.auto && prefs.confirmPaid ? others.filter((id) => !prefs.free.includes(id)) : [];
+  const others = ordered.filter((id) => id !== first && usable(id));
+  const fallbacks = !prefs.auto ? [] : prefs.freeOnly ? others.filter((id) => prefs.free.includes(id)) : others;
+  const needConfirm = prefs.auto && prefs.freeOnly ? others.filter((id) => !prefs.free.includes(id)) : [];
   return { first, fallbacks, needConfirm };
 }
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
  * Runs one generation through the plan. call(id) returns the provider's result or throws { kind, ... }.
- * isBlocked(id) skips providers that just reported no quota etc. (never the one picked by hand).
+ * isBlocked(id) moves providers that just reported no quota etc. behind the others (never the one picked by hand).
  * Throws an error with .attempts (what happened to each provider) and .kind of the last failure.
  */
-export async function route({ first, fallbacks = [], manual = false, call, isBlocked = async () => null, onFail = async () => {}, signal, sleep = sleepMs, maxWaitTotalMs = 25000 }) {
+export async function route({ first, fallbacks = [], manual = false, call, isBlocked = async () => null, onFail = async () => {}, signal, sleep = sleepMs, maxWaitTotalMs = 25000, nameOf = (id) => id }) {
   const attempts = [];
   const started = Date.now();
   const fail = (kind, message) => Object.assign(new Error(message), { kind, attempts });
   if (!first) throw fail('not_configured', 'No AI provider is connected.');
-  for (const [i, id] of [first, ...fallbacks].entries()) {
-    const blocked = !(manual && i === 0) ? await isBlocked(id) : null;
-    if (blocked) { attempts.push({ provider: id, kind: blocked.kind, skipped: true, message: blocked.message }); continue; }
+  const queue = [first, ...fallbacks].map((id, i) => ({ id, i, late: false }));
+  for (let n = 0; n < queue.length; n++) {
+    const { id, i, late } = queue[n];
+    const blocked = !late && !(manual && i === 0) ? await isBlocked(id) : null;
+    // it may have recovered (new credits, a new day): ask it after all the others instead of giving up without asking
+    if (blocked) { attempts.push({ provider: id, kind: blocked.kind, skipped: true, message: blocked.message }); queue.push({ id, i, late: true }); continue; }
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw fail('cancelled', 'The request was cancelled.');
       try {
@@ -95,5 +99,7 @@ export async function route({ first, fallbacks = [], manual = false, call, isBlo
     }
   }
   const last = attempts.at(-1);
-  throw fail(last?.kind || 'not_configured', last?.message || 'No permitted provider is available right now.');
+  const final = new Map(attempts.map((a) => [a.provider, a])); // what each provider said last
+  const message = final.size > 1 ? `No AI could answer. ${[...final.values()].map((a) => `${nameOf(a.provider)}: ${statusLabel(a.kind)}`).join(', ')}.` : last?.message;
+  throw fail(last?.kind || 'not_configured', message || 'No permitted provider is available right now.');
 }

@@ -45,6 +45,7 @@ export const DEFAULT_DAILY_LIMIT = 100; // requests per provider per day (change
 // SDK errors -> ProviderError with the same kinds and wording as the fetch-based providers
 function anthErr(e) {
   const c = anth.classify(e);
+  if (c.status === 400 && /credit balance|billing/i.test(e.message || '')) c.kind = 'billing_restricted';
   return new ProviderError(c.kind, `${c.status ? `HTTP ${c.status}: ` : ''}${causeOf(c.kind)} ${scrub(e.message || '').slice(0, 200)}`.trim(), { status: c.status });
 }
 
@@ -96,8 +97,9 @@ async function call(url, opts = {}, { timeoutMs = 20000, signal } = {}) {
     // HTTP 429 is not one problem: 'no credits / quota' never clears by retrying, a rate limit does (after Retry-After)
     const low = text.toLowerCase();
     const quota = res.status === 429 && /insufficient_quota|exceeded your current quota|no credits|out of credits|run out of credits|add credits|quota exceeded/.test(low);
-    const billing = (res.status === 402 || res.status === 403) && /billing|payment required|billing_hard_limit|payment method/.test(low);
-    const kind = res.status === 401 || keyBad ? 'auth' : quota ? 'quota_exhausted' : billing ? 'billing_restricted' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 || res.status === 413 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
+    const billing = res.status === 402 || ((res.status === 400 || res.status === 403) && /billing|payment required|payment method|credit balance|insufficient (balance|credit|funds)/.test(low));
+    const gone = res.status === 400 && /decommissioned|model_not_found|invalid model|not a valid model|model .{0,80}(does not exist|not found|not supported)/.test(low);
+    const kind = res.status === 401 || keyBad ? 'auth' : quota ? 'quota_exhausted' : billing ? 'billing_restricted' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : gone ? 'model_unavailable' : res.status === 429 || res.status === 413 ? 'rate_limit' : res.status >= 500 ? 'provider_error' : 'invalid_response';
     const retryAfter = Number(res.headers.get('retry-after')) || null;
     // provider message without echoing any key (keys are only ever sent in headers)
     const msg = scrub(String(json?.error?.message || json?.detail?.message || json?.message || text)).slice(0, 200);

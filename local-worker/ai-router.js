@@ -62,7 +62,7 @@ export async function generate({ system, user, task, projectId = null, requested
   const base = { user: who(ns), task, projectId, requested: p.first };
   try {
     const out = await route({
-      first: p.first, fallbacks: p.fallbacks, manual: !!requested, signal,
+      first: p.first, fallbacks: p.fallbacks, manual: !!requested, signal, nameOf,
       isBlocked: async (id) => { const h = healthOf(ns, id); return h && h.until > Date.now() ? { kind: h.kind, message: `Skipped: ${statusLabel(h.kind)} a moment ago.` } : null; },
       onFail: async (id, f) => { if (!['limit', 'not_configured', 'cancelled'].includes(f.kind)) setHealth(ns, id, { kind: f.kind, message: f.message, until: blockedUntil(f), at: now() }); },
       call: async (id) => {

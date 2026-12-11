@@ -396,19 +396,19 @@ const AI_STATUS_CLASS = (s) => (s === 'Connected' ? 'ok' : s === 'Not Connected'
 function routerCard(rt) {
   const pr = rt.prefs, ids = [...new Set([...pr.order, ...Object.keys(rt.providers)])].filter((id) => rt.providers[id]);
   return `<div class="card" id="routerCard"><div class="story-head"><h3>Automatic AI provider switching</h3><span class="badge ${pr.auto && rt.autoAllowed ? 'ok' : ''}">${pr.auto && rt.autoAllowed ? 'ON' : 'OFF'}</span></div>
-    <label class="row"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''} ${rt.autoAllowed ? '' : 'disabled'}> Switch automatically when a provider has no quota, rejects its key or is offline${rt.autoAllowed ? '' : ' (turned off by the owner)'}</label>
+    <label class="row"><input type="checkbox" data-r="auto" ${pr.auto ? 'checked' : ''} ${rt.autoAllowed ? '' : 'disabled'}> Switch automatically to another connected AI when one has no quota, rejects its key or is offline (it can use one that charges you)${rt.autoAllowed ? '' : ' (turned off by the owner)'}</label>
     <label><span>Primary provider</span><select data-r="primary"><option value="">First one that has a key</option>${ids.map((id) => `<option value="${id}" ${pr.primary === id ? 'selected' : ''}>${esc(rt.providers[id].name)}</option>`).join('')}</select></label>
-    <div class="table-wrap"><table><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>May be used as fallback</th><th>Free for me</th></tr>
+    <div class="table-wrap"><table><tr><th>Order</th><th>Provider</th><th>Status</th><th>Use</th><th>Free for me</th></tr>
     ${ids.map((id, i) => { const v = rt.providers[id]; return `<tr data-p="${id}"><td><button type="button" class="ghost small" data-a="rt-up" ${i ? '' : 'disabled'} aria-label="Move up">↑</button> <button type="button" class="ghost small" data-a="rt-down" ${i < ids.length - 1 ? '' : 'disabled'} aria-label="Move down">↓</button></td><td>${esc(v.name)}${v.disabledByOwner ? ' <span class="badge warn">off for this workspace</span>' : ''}</td><td><span class="badge ${AI_STATUS_CLASS(v.status)}">${esc(v.status)}</span>${v.detail && v.status !== 'Connected' ? `<br><small class="fine">${esc(v.detail.slice(0, 120))}</small>` : ''}</td>
-      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="fallback" ${pr.fallback.includes(id) ? 'checked' : ''}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table></div>
-    <label class="row"><input type="checkbox" data-r="confirmPaid" ${pr.confirmPaid ? 'checked' : ''}> Ask me before switching to a provider that may charge money (only ones marked "Free for me" are used without asking)</label>
+      <td><input type="checkbox" data-r="use" ${pr.disabled.includes(id) ? '' : 'checked'}></td><td><input type="checkbox" data-r="free" ${pr.free.includes(id) ? 'checked' : ''}></td></tr>`; }).join('')}</table></div>
+    <label class="row"><input type="checkbox" data-r="freeOnly" ${pr.freeOnly ? 'checked' : ''}> Only switch to providers I marked "Free for me"</label>
     <div class="form-3"><label><span>Max requests a day per provider (0 = no limit)</span><input data-r="maxPerDay" type="number" min="0" value="${pr.maxPerDay}"></label><label><span>Max output tokens per request (0 = default)</span><input data-r="maxTokens" type="number" min="0" value="${pr.maxTokens}"></label><label><span>Max reported tokens a month (0 = no limit)</span><input data-r="monthlyTokens" type="number" min="0" value="${pr.monthlyTokens}"></label></div>
     <p class="fine">${esc(rt.quota)} A request that times out or is cut off is never sent again by itself, because the provider may already have charged for it.</p></div>`;
 }
 function routerPrefsFromPage() {
   const rows = [...app.querySelectorAll('#routerCard tr[data-p]')], on = (k) => rows.filter((r) => r.querySelector(`[data-r="${k}"]`).checked).map((r) => r.dataset.p);
   const v = (k) => $(`#routerCard [data-r="${k}"]`);
-  return { auto: v('auto').checked, confirmPaid: v('confirmPaid').checked, primary: v('primary').value || null, order: rows.map((r) => r.dataset.p), disabled: rows.filter((r) => !r.querySelector('[data-r="use"]').checked).map((r) => r.dataset.p), fallback: on('fallback'), free: on('free'), maxPerDay: v('maxPerDay').value, maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
+  return { auto: v('auto').checked, freeOnly: v('freeOnly').checked, primary: v('primary').value || null, order: rows.map((r) => r.dataset.p), disabled: rows.filter((r) => !r.querySelector('[data-r="use"]').checked).map((r) => r.dataset.p), free: on('free'), maxPerDay: v('maxPerDay').value, maxTokens: v('maxTokens').value, monthlyTokens: v('monthlyTokens').value };
 }
 async function aiPage() {
   const [d, rt] = await Promise.all([api('/api/keys'), api('/api/router')]);
