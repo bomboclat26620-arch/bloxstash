@@ -110,7 +110,7 @@ async function call(url, opts = {}, { timeoutMs = 20000, signal } = {}) {
 const keyOr = (id, ns, direct) => { const k = direct || getSecret(id, ns); if (!k) throw new ProviderError('not_configured', `${causeOf('not_configured')} Add it in Connect AI.`); return k; };
 
 /** real request to the provider; records the result (Connected only after this succeeds) */
-export async function testProvider(id, model, ns = null, directKey = null) {
+export async function testProvider(id, model, ns = null, directKey = null, base = null) {
   let result;
   try {
     const key = keyOr(id, ns, directKey);
@@ -134,10 +134,19 @@ export async function testProvider(id, model, ns = null, directKey = null) {
       result = { state: 'connected', detail: `Key valid; model ${r.name || r.id} available` };
     } else if (TEXT_PROVIDERS[id]) {
       const P = TEXT_PROVIDERS[id], m = model || P.model;
-      const r = await call(`${baseOf(id, ns, directKey)}/models`, { headers: { Authorization: `Bearer ${key}` } });
-      const ids = (r.data || []).map((x) => x.id);
-      if (ids.length && !ids.includes(m)) throw new ProviderError('not_found', `${causeOf('not_found')} "${m}" is not in this key's model list.`);
-      result = { state: 'connected', detail: `Key valid; model ${m} available` };
+      const url = base || baseOf(id, ns, directKey);
+      if (!url) throw new ProviderError('not_configured', 'Enter the API endpoint for this provider first, then test.');
+      if (id === 'openai' || id === 'groq') {
+        // their model list needs a valid key and costs nothing
+        const r = await call(`${url}/models`, { headers: { Authorization: `Bearer ${key}` } });
+        const ids = (r.data || []).map((x) => x.id);
+        if (ids.length && !ids.includes(m)) throw new ProviderError('not_found', `${causeOf('not_found')} "${m}" is not in this key's model list.`);
+        result = { state: 'connected', detail: `Key valid; model ${m} available` };
+      } else {
+        // some providers publish their model list to anyone, so only a real (tiny) request proves the key works
+        const r = await chatFull(id, { system: 'Reply with the single word OK.', user: 'OK', model: m, ns, key: directKey, base: url, json: false, maxTokens: 200, timeoutMs: 30000 });
+        result = { state: 'connected', detail: `Key valid; ${r.model || m} answered a test request` };
+      }
     } else throw new ProviderError('not_found', 'Unknown provider');
   } catch (e) {
     result = { state: 'failed', kind: e.kind || 'unknown', detail: e.message };

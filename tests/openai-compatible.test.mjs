@@ -44,3 +44,21 @@ test('an unreachable endpoint is reported as a real connection problem', async (
     (e) => e.kind === 'unreachable' || e.kind === 'timeout',
   );
 });
+
+test('Test key: a public model list does not make a bad key look connected; a real request decides', async () => {
+  const { testProvider } = await import('../local-worker/ai-providers.js');
+  const server = http.createServer((req, res) => {
+    const reply = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url.endsWith('/models')) return reply(200, { data: [{ id: 'openrouter/auto' }] }); // public, like some real providers
+    if (req.headers.authorization !== 'Bearer good-key') return reply(401, { error: { message: 'No auth credentials found' } });
+    reply(200, { model: 'openrouter/auto', choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/v1`;
+  try {
+    const bad = await testProvider('openrouter', undefined, null, 'wrong-key', base);
+    assert.equal(bad.state, 'failed'); assert.equal(bad.kind, 'auth'); assert.ok(!JSON.stringify(bad).includes('wrong-key'));
+    const good = await testProvider('openrouter', undefined, null, 'good-key', base);
+    assert.equal(good.state, 'connected', good.detail);
+  } finally { server.close(); }
+});

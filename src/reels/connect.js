@@ -172,7 +172,7 @@ function card(id, p, s) {
       <p class="fine">Usage: ${u ? `${u.day === today ? u.dayRequests || 0 : 0} requests today · ${u.requests} in total · ${u.input} input / ${u.output} output tokens${u.last ? ` · last ${new Date(u.last).toLocaleString()}` : ''}` : 'no requests yet'}. Costs are billed by ${esc(p.name)} to your key.</p>` : ''}
     <div class="row wrap">
       <button class="btn small" data-a="save" data-id="${id}">Save Configuration</button>
-      <button class="btn small ghost" data-a="test" data-id="${id}" ${s?.saved ? '' : 'disabled'}>${A.busy[id] ? 'Testing…' : 'Test Connection'}</button>
+      <button class="btn small ghost" data-a="test" data-id="${id}">${A.busy[id] ? 'Testing…' : 'Test key'}</button>
       ${p.text ? `<button class="btn small ghost" data-a="models" data-id="${id}" ${s?.saved ? '' : 'disabled'}>Refresh Models</button>
       <button class="btn small ghost" data-a="default" data-id="${id}" ${s?.saved && !s.isDefault ? '' : 'disabled'}>Set Default Provider</button>` : ''}
       <button class="btn small danger" data-a="del" data-id="${id}" ${s?.saved ? '' : 'disabled'}>Disconnect Provider</button>
@@ -223,11 +223,15 @@ async function onClick(e) {
       const k2 = val(`[data-key2="${id}"]`), key = INFO[id].pair ? (val(`[data-key="${id}"]`) && k2 ? `${val(`[data-key="${id}"]`)}:${k2}` : '') : val(`[data-key="${id}"]`), model = val(`[data-model="${id}"]`), baseEl = A.root.querySelector(`[data-base="${id}"]`), lim = A.root.querySelector(`[data-limit="${id}"]`);
       if (!key && !A.data.providers[id]?.saved) return A.ui.toast('Paste the API key first');
       await api(`/api/ai/providers/${id}`, { method: 'PUT', body: { ...(key ? { key } : {}), ...(model ? { model } : {}), ...(baseEl ? { base: baseEl.value.trim() } : {}), ...(lim ? { dailyLimit: lim.value } : {}) } });
-      A.ui.toast(key ? 'Saved on the worker (encrypted). Now press Test Connection.' : 'Configuration saved');
+      A.ui.toast(key ? 'Saved on the worker (encrypted). Press Test key to check it.' : 'Configuration saved');
       delete A.results[id];
     } else if (b.dataset.a === 'test') {
-      A.busy[id] = true; draw();
       const model = val(`[data-model="${id}"]`) || undefined;
+      // the key just typed (and its endpoint) is saved first, so it is the one tested
+      const k1 = val(`[data-key="${id}"]`), k2 = val(`[data-key2="${id}"]`), key = INFO[id].pair ? (k1 && k2 ? `${k1}:${k2}` : '') : k1, baseEl = A.root.querySelector(`[data-base="${id}"]`);
+      if (!key && !A.data.providers[id]?.saved) return A.ui.toast('Paste the key first, then press Test key.');
+      if (key || (baseEl && baseEl.value.trim() !== (A.data.providers[id]?.base || ''))) await api(`/api/ai/providers/${id}`, { method: 'PUT', body: { ...(key ? { key } : {}), ...(model ? { model } : {}), ...(baseEl ? { base: baseEl.value.trim() } : {}) } });
+      A.busy[id] = true; draw();
       const r = await api(`/api/ai/providers/${id}/test`, { method: 'POST', body: { model } });
       A.busy[id] = false; A.results[id] = { ...r, model };
     } else if (b.dataset.a === 'models') {

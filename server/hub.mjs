@@ -630,11 +630,13 @@ async function apiRoutes(req, res, url, u) {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     try { return send(res, 200, { models: (await listModels(x[1], null, k.key)).filter((mm) => mm.chat !== false).slice(0, 200) }); } catch (e) { throw err(502, e.message); }
   }
-  if ((x = p.match(/^\/api\/keys\/(openai|groq|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)\/test$/)) && m === 'POST') {
+  if ((x = p.match(/^\/api\/keys\/(openai|groq|deepseek|openrouter|mistral|cerebras|together|fireworks|xai|perplexity|nvidia|github|ollama|lmstudio|freellmapi|customai|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)\/test$/)) && m === 'POST') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
+    // a server on your own computer, or an address the website has no field for, cannot be reached from here
+    if (TEXT_PROVIDERS[x[1]]?.local || TEXT_PROVIDERS[x[1]]?.custom) return send(res, 200, { state: 'failed', kind: 'unreachable', detail: `${TEXT_PROVIDERS[x[1]].name} cannot be tested from the website: ${TEXT_PROVIDERS[x[1]].local ? 'it runs on your own computer' : 'it needs its own address'}. Set it up and test it in the PC app (Connect AI).` });
     const t0 = Date.now();
     const social = async (fn) => { try { return { state: 'connected', ...(await fn()) }; } catch (e) { return { state: 'failed', kind: e.kind || 'provider_error', detail: e.message }; } };
-    const r = x[1] === 'instagram' ? await social(() => testInstagram(k.key, DATA_TEST ? DATA_TEST + '/ig' : undefined)) : x[1] === 'tiktok' ? await social(() => testTikTok(k.key, DATA_TEST ? DATA_TEST + '/tt' : undefined)) : x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key)), ms: Date.now() - t0 };
+    const r = x[1] === 'instagram' ? await social(() => testInstagram(k.key, DATA_TEST ? DATA_TEST + '/ig' : undefined)) : x[1] === 'tiktok' ? await social(() => testTikTok(k.key, DATA_TEST ? DATA_TEST + '/tt' : undefined)) : x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key, AI_TEST_BASE && TEXT_PROVIDERS[x[1]] && !['openai', 'groq'].includes(x[1]) ? AI_TEST_BASE : null)), ms: Date.now() - t0 };
     if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
     if (r.state === 'connected') await router.clearHealth(u, x[1]);
     return send(res, 200, r);

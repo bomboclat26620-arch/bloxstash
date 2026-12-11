@@ -423,7 +423,7 @@ async function aiPage() {
     ${pv.text ? `<label><span>Model</span><div class="row" style="flex-wrap:nowrap"><input data-m="${id}" list="ml-${id}" value="${esc(k.model || pv.model)}"><button class="ghost small" data-a="models" data-id="${id}" ${k.saved ? '' : 'disabled'} title="Load the models this key can use">Refresh models</button></div><datalist id="ml-${id}"></datalist></label>` : ''}
     ${d.canShare ? `<label class="row"><input type="checkbox" data-s="${id}" ${k.shared ? 'checked' : ''}> Share with members (they cannot see the key)</label>` : ''}
     ${k.status?.detail ? `<p class="fine">${esc(k.status.detail)}${k.status.ms ? ` · ${esc(k.status.ms)} ms` : ''}${k.status.at ? ` · tested ${esc(new Date(k.status.at).toLocaleString())}` : ''}</p>` : ''}
-    <div class="row" style="margin-top:8px"><button class="small" data-a="save" data-id="${id}">Save</button><button class="ghost small" data-a="test" data-id="${id}" ${k.saved ? '' : 'disabled'}>Test connection</button>${gk ? `<a class="btn ghost small" href="${esc(gk.url)}" target="_blank" rel="noopener noreferrer">Get key ↗</a>` : ''}${k.saved && !k.sharedByOwner ? `<button class="danger small" data-a="del" data-id="${id}">Delete key</button>` : ''}</div>
+    <div class="row" style="margin-top:8px"><button class="small" data-a="save" data-id="${id}">Save</button><button class="ghost small" data-a="test" data-id="${id}">Test key</button>${gk ? `<a class="btn ghost small" href="${esc(gk.url)}" target="_blank" rel="noopener noreferrer">Get key ↗</a>` : ''}${k.saved && !k.sharedByOwner ? `<button class="danger small" data-a="del" data-id="${id}">Delete key</button>` : ''}</div>
     ${gk?.steps ? `<details class="getkey"><summary>How to get this key</summary><p class="fine">${esc(gk.steps)}</p></details>` : ''}</div>`;
   };
   const all = Object.entries(d.providers);
@@ -457,11 +457,15 @@ async function aiPage() {
         return aiPage();
       }
       if (b.dataset.a === 'models') { b.textContent = 'Loading…'; const r = await api(`/api/keys/${id}/models`); $(`#ml-${id}`).innerHTML = r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name || m.id)}</option>`).join(''); b.textContent = `${r.models.length} models`; toast(`${r.models.length} models available: pick one in the Model field, then Save`); return; }
-      if (b.dataset.a === 'save') { if ($(`[data-k2="${id}"]`) && $(`[data-k="${id}"]`).value.trim() && !typed(id)) return toast('Enter both the client key and the client secret.'); await api(`/api/keys/${id}`, 'PUT', bodyFor(id)); toast('Saved (encrypted). Now press Test connection.'); }
-      if (b.dataset.a === 'test') { b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}${r.ms ? ` (${r.ms} ms)` : ''}` : `Not connected: ${r.detail}`); }
+      if (b.dataset.a === 'save') { if ($(`[data-k2="${id}"]`) && $(`[data-k="${id}"]`).value.trim() && !typed(id)) return toast('Enter both the client key and the client secret.'); await api(`/api/keys/${id}`, 'PUT', bodyFor(id)); toast('Saved (encrypted). Press Test key to check it.'); }
+      if (b.dataset.a === 'test') {
+        if (!typed(id) && !d.keys[id]?.saved) return toast('Paste the key first, then press Test key.');
+        b.disabled = true; b.textContent = 'Saving and testing…';
+        if (typed(id)) await api(`/api/keys/${id}`, 'PUT', bodyFor(id)); // the key just typed is the one tested
+        b.textContent = 'Testing…'; const r = await api(`/api/keys/${id}/test`, 'POST'); toast(r.state === 'connected' ? `Connected: ${r.detail}${r.ms ? ` (${r.ms} ms)` : ''}` : `Not connected: ${r.detail}`); }
       if (b.dataset.a === 'del') { if (!confirm('Delete this key?')) return; await api(`/api/keys/${id}`, 'DELETE'); }
       aiPage();
-    } catch (er) { toast(er.message); if (b.dataset.a === 'gw-test') { b.textContent = 'Test Connection'; b.disabled = false; } if (b.dataset.a === 'models') b.textContent = 'Refresh models'; if (b.dataset.a === 'saveall') { b.disabled = false; b.textContent = 'Save all keys'; } }
+    } catch (er) { toast(er.message); if (b.dataset.a === 'test') aiPage(); if (b.dataset.a === 'gw-test') { b.textContent = 'Test Connection'; b.disabled = false; } if (b.dataset.a === 'models') b.textContent = 'Refresh models'; if (b.dataset.a === 'saveall') { b.disabled = false; b.textContent = 'Save all keys'; } }
   };
 }
 

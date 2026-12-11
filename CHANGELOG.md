@@ -3,6 +3,10 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.14.1 - 2026-12-11
+- "Test key" works for every AI provider (the website failed with "no such action" for the 14 added in 1.11). It saves a
+  typed key first, and uses a tiny real request where a model list alone would accept a wrong key.
+
 ## v1.14.0 - 2026-12-11
 - Background music on the website and PC: every video needs Yes or No before it renders. "Use background music for all
   videos" on Auto Post turns it on for all of them. The song is a file you upload (MP3, WAV, M4A, OGG, FLAC, up to
