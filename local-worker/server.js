@@ -15,7 +15,7 @@ import { createJob, getJob, jobLog, control, recover, STEPS, PRESETS, envKey, PY
 import { listDownloads, getDownload, deleteDownload, streamZip, downloadSettings, saveDownloadSettings, registerVersion } from './downloads.js';
 import { autoPostRoutes, startScheduler } from './autopost/routes.js';
 import * as thumbs from './thumbnail.js';
-import { musicProfile, saveMusicMeta, saveMusicFile, deleteMusicFile, musicFilePath, cleanMusic, MUSIC_DEFAULT } from './music.js';
+import { musicProfile, saveMusicMeta, saveMusicFile, deleteMusicFile, musicFilePath, cleanMusic, MUSIC_DEFAULT, musicRule } from './music.js';
 import { CLOUD, userOf, guard, canRead, canWrite, visibleLib, mergeLib } from './access.js';
 import { requireSkills, verifyRequiredSkills, engineSettings, saveEngineSettings, readRecord, updateRecord, markLoaded } from './production.js';
 import { startStoryWriter, storyStatus, claudeCli, cancelStoryWriter, writerRoutes, recoverWriters } from './story-writer.js';
@@ -362,7 +362,7 @@ route('POST', /^\/api\/video-projects\/([\w-]+)\/music$/, async (req, m) => {
 // Background music profile (Reference Track): the YouTube link is a reference only; the audio is a file the user uploads
 route('GET', /^\/api\/music$/, () => musicProfile());
 route('PUT', /^\/api\/music$/, async (req) => saveMusicMeta(await json(req)));
-route('POST', /^\/api\/music\/file$/, async (req) => saveMusicFile(await body(req, 80e6), req.headers['content-type']));
+route('POST', /^\/api\/music\/file$/, async (req) => saveMusicFile(await body(req, 80e6), req.headers['content-type'], decodeURIComponent(String(req.headers['x-file-name'] || ''))));
 route('DELETE', /^\/api\/music\/file$/, () => deleteMusicFile());
 route('GET', /^\/api\/music\/file$/, (req, m, q, res) => {
   const f = musicFilePath(); if (!f) throw httpErr(404, 'no audio file uploaded');
@@ -528,6 +528,8 @@ route('POST', /^\/api\/video-jobs$/, async (req) => {
     const active = mine.flatMap((id) => readJSON(path.join(projectDir(id), 'logs', 'jobs.json'), []).filter((j) => ['queued', 'running'].includes(j.state)));
     if (active.length >= 2) throw httpErr(429, 'You already have 2 videos in the queue. Wait until one finishes; nothing was lost.');
   }
+  // a full render needs the music answer (the website's jobs carry their own, set by the render agent)
+  if (b.what === 'final' && !b.website) { const pj = getProject(pid), m = musicRule(pj); if (m) { pj.music = m; saveProject(pj); } }
   return createJob(pid, b.what);
 });
 route('GET', /^\/api\/video-jobs\/([\w-]+)$/, (req, m) => getJob(m[1]));

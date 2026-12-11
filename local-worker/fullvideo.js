@@ -12,7 +12,7 @@ import { resolveWorld } from './environment-plan.js';
 import { startStoryWriter, storyStatus } from './story-writer.js';
 import { listDownloads } from './downloads.js';
 import { listProjects } from './projects.js';
-import { cleanMusic } from './music.js';
+import { musicRule } from './music.js';
 
 export const STAGES = [
   ['story', 'Generating story'], ['characters', 'Preparing characters'], ['world', 'Preparing world'],
@@ -86,6 +86,8 @@ export function start(id, { via = 'auto', retry = false, ns = null } = {}) {
   const live = p0.fullRun?.jobId ? (() => { try { return getJob(p0.fullRun.jobId); } catch { return null; } })() : null;
   if (live && ['queued', 'running', 'paused'].includes(live.state)) throw httpErr(409, `This project's video job is ${live.state}. Resume or cancel it first.`);
   const from = retry && p0.fullRun?.failedStep && JOB_STEPS.includes(p0.fullRun.failedStep) ? p0.fullRun.failedStep : null;
+  const music = musicRule(p0); // before anything starts: yes or no must be known
+  if (music) { p0.music = music; saveProject(p0); }
   update(id, (r) => {
     if (retry && p0.fullRun) { r.state = 'running'; r.error = null; r.finishedAt = null; for (const s of r.stages) if (s.state === 'failed' || (s.state === 'pending')) { s.state = 'pending'; s.detail = ''; } }
     else Object.assign(r, fresh());
@@ -132,8 +134,6 @@ async function run(id, { via, from, ns }) {
     if (!world) return fail(id, 'world', 'There is no world in your library. Create one on the Worlds page.');
     if (environmentPlan) { p.environmentPlan = environmentPlan; saveProject(p); }
     p = getProject(id);
-    // music: the project's own choice (default NO); one click never asks, it uses what Video Maker shows
-    if (p.music && !p.music.decided) { p.music = cleanMusic({ ...p.music, decided: true }, p.music); saveProject(p); }
     setStage(id, 'world', 'done', `${world.name} · ${(world.locations || []).length} places · lighting ${world.lighting?.time || 'day'} · music ${p.music?.enabled ? 'on' : 'off'}`);
   }
 

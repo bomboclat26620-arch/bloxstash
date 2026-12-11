@@ -135,7 +135,7 @@ export function createProject(b) {
     output: { preset: b.preset === '1440x2560' ? '1440x2560' : '1080x1920', fps: 30 },
     captions: { maxWords: 3, keys: '', case: 'upper', y: 0.715, size: 0.032, maxWidth: 0.64 },
     audio: { voiceGain: 1.0, musicGain: 0.55, sfxGain: 0.5, musicFile: '', fade: 1.3 },
-    music: { enabled: false, decided: false, start: 0, volume: 0.55, fadeIn: 0, fadeOut: 0.3, short: 'ask' }, // NO music unless chosen for this video
+    music: { enabled: b.music === 'yes', decided: b.music === 'yes' || b.music === 'no', start: 0, volume: 0.55, fadeIn: 0, fadeOut: 0.3, short: b.music === 'yes' ? 'loop' : 'ask' }, // asked for every video
     stages: {}, versions: [], status: 'draft', source: b.source || 'video-maker',
   };
   if (p.script) fs.writeFileSync(path.join(dir, 'story', 'script.txt'), p.script.trim() + '\n');

@@ -29,6 +29,7 @@ import { radarBrief } from '../local-worker/radar-brief.js';
 import { makeWorkspace, WORKSPACE_SCHEMA, PLATFORMS } from './workspace.mjs';
 import { makeGatewayHub } from './gateway-hub.mjs';
 import { makeRouterHub, ROUTER_SCHEMA } from './ai-router-hub.mjs';
+import { makeMusicHub, PART_LIMIT } from './music-hub.mjs';
 import { makePackagesHub, PACKAGES_SCHEMA, INLINE_LIMIT } from './packages-hub.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
 import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
@@ -58,7 +59,7 @@ const SETUP_CODE = process.env.OWNER_SETUP_CODE || localSecret('owner-setup-code
 let radar, ws;
 // tests only (never on Vercel): an OpenAI-compatible stand-in for the AI provider
 const AI_TEST_BASE = !process.env.VERCEL && process.env.BX_AI_TEST_BASE ? process.env.BX_AI_TEST_BASE : undefined;
-let gwHub, router, packages;
+let gwHub, router, packages, music;
 const AI_NAMES = { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).map(([k, v]) => [k, v.name])), gateway: 'Third-Party Gateway' };
 let db, auth, store, google, owner, social, storageProblem = null, migrationProblem = null, schemaHash = null, schemaFresh = false;
 // the owner: OWNER_EMAIL (verified by Google) and OWNER_DISPLAY_NAME, server settings only (never in the code: the repo is public)
@@ -111,6 +112,7 @@ async function boot() {
   if (!schemaFresh) for (const stmt of ROUTER_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   router = makeRouterHub({ db, metaGet, metaSet, prefsGet, prefsSet, keyFor, names: AI_NAMES, gwHub, isOwner: (u) => auth.isOwner(u), callProvider });
   if (!schemaFresh) for (const stmt of PACKAGES_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
+  music = makeMusicHub({ db, store, metaGet, metaSet, prefsGet, prefsSet });
   packages = makePackagesHub({ db, store, enc, dec, getProject: getP, agentInfo, pcSkills: async () => (await metaGet('pcSkills', null))?.skills || [], testBase: !VERCEL && process.env.BX_GITHUB_TEST_BASE ? process.env.BX_GITHUB_TEST_BASE : null, downloadMs: !VERCEL && Number(process.env.BX_GITHUB_TIMEOUT_MS) || 50000 });
   if (!schemaFresh) for (const stmt of SOCIAL_SCHEMA.split(';').map((x) => x.trim()).filter(Boolean)) await db.q(stmt);
   // test-only YouTube endpoints (never on Vercel)
@@ -138,7 +140,7 @@ const metaSet = (k, v) => db.q('INSERT INTO meta(k,v) VALUES($1,$2) ON CONFLICT 
 
 // ------------------------------------------------------------------ http helpers
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   ...(SECURE ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}) };
 const send = (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...SEC }); res.end(JSON.stringify(v)); };
 async function body(req, limit = 3e5) {
@@ -169,7 +171,7 @@ async function view(u, p) {
   const links = {};
   for (const f of files) { const key = `${f.name}@${f.version}`; if (!links[f.name]) links[f.name] = { ...f, key, url: await store.downloadUrl(f.path, null, 3600), download: await store.downloadUrl(f.path, `${(p.data.title || 'video').replace(/[^\w\- ]/g, '').trim() || 'video'}-${f.name}`, 3600) }; }
   if (p.data.writer?.state === 'running' && Date.now() - Date.parse(p.data.writer.startedAt || 0) > 3 * 60000) p.data.writer = { ...p.data.writer, state: 'interrupted' };
-  return { id: p.id, ownerId: p.owner_id, mine: p.owner_id === u.id, visibility: p.visibility, status: p.status, rev: p.rev, createdAt: p.created_at, updatedAt: p.updated_at, ...p.data, files: links, job: job ? { ...job, progress: job.progress ? JSON.parse(job.progress) : null } : null, canWrite: canWrite(u, p) };
+  return { musicChoice: await music.choice(p), musicForced: await music.ownerForces(p.owner_id), id: p.id, ownerId: p.owner_id, mine: p.owner_id === u.id, visibility: p.visibility, status: p.status, rev: p.rev, createdAt: p.created_at, updatedAt: p.updated_at, ...p.data, files: links, job: job ? { ...job, progress: job.progress ? JSON.parse(job.progress) : null } : null, canWrite: canWrite(u, p) };
 }
 const STR = (v, n) => String(v ?? '').slice(0, n);
 async function libSnapshot() { return metaGet('library', { characters: [], worlds: [] }); }
@@ -359,7 +361,7 @@ async function apiRoutes(req, res, url, u) {
     editor(); const b = await body(req); const lib = await libSnapshot();
     const id = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
     const prefs = await prefsGet(u);
-    const data = { skills: skillSelection(prefs.defaultSkills), title: STR(b.title, 120) || 'Untitled story', premise: STR(b.premise, 4000), format: b.format === 'world' ? 'In This World' : 'In This Town', tone: STR(b.tone, 40) || 'Rule world with a twist', ending: STR(b.ending, 160), language: 'English',
+    const data = { music: b.music === 'yes' || b.music === 'no' ? b.music : null, skills: skillSelection(prefs.defaultSkills), title: STR(b.title, 120) || 'Untitled story', premise: STR(b.premise, 4000), format: b.format === 'world' ? 'In This World' : 'In This Town', tone: STR(b.tone, 40) || 'Rule world with a twist', ending: STR(b.ending, 160), language: 'English',
       castIds: (Array.isArray(b.castIds) ? b.castIds : []).filter((c) => lib.characters.some((x) => x.id === c)).slice(0, 6), worldId: lib.worlds.some((w) => w.id === b.worldId) ? b.worldId : lib.worlds[0]?.id || null, targetSeconds: clampTarget(b.targetSeconds), script: STR(b.script, 8000), scriptVersions: [], ownerName: u.name };
     await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, b.visibility === 'shared' ? 'shared' : 'private', JSON.stringify(data), 'draft', now(), now()]);
     return send(res, 200, await view(u, await loadP(id)));
@@ -368,6 +370,7 @@ async function apiRoutes(req, res, url, u) {
     if (m === 'GET') return send(res, 200, await view(u, await getP(u, x[1])));
     if (m === 'PUT') {
       editor(); const b = await body(req); const pr = await getP(u, x[1], true);
+      if ('music' in b) { if (!['yes', 'no'].includes(b.music)) throw err(400, 'Background music is Yes or No.'); pr.data.music = b.music; }
       if ('skills' in b) {
         if (!Array.isArray(b.skills) || !b.skills.length) throw err(400, 'Select at least one skill.');
         const known = await knownSkills(u, pr.id); const bad = b.skills.filter((x) => !known.includes(x));
@@ -406,10 +409,11 @@ async function apiRoutes(req, res, url, u) {
       const words = (pr.data.script || '').split(/\s+/).filter(Boolean).length;
       if (words < 120) throw err(409, 'Write or generate the script first (it needs about 180-215 words for 50-60 seconds).');
       if (!pr.data.castIds?.length) throw err(409, 'Pick at least the main character first.');
+      await music.requireChoice(pr);
       pr.status = 'queued_preview'; await saveP(pr); await queueJob(u, pr, 'preview');
       return send(res, 200, await view(u, pr));
     }
-    if (a === 'approve-stills') { if (pr.status !== 'stills_ready') throw err(409, 'There are no preview stills waiting for approval.'); pr.status = 'queued_final'; await saveP(pr); await queueJob(u, pr, 'final'); return send(res, 200, await view(u, pr)); }
+    if (a === 'approve-stills') { if (pr.status !== 'stills_ready') throw err(409, 'There are no preview stills waiting for approval.'); await music.requireChoice(pr); pr.status = 'queued_final'; await saveP(pr); await queueJob(u, pr, 'final'); return send(res, 200, await view(u, pr)); }
     if (a === 'duplicate') {
       // a new private draft with the same story, settings and skills (no videos, no render history)
       const id2 = `p-${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
@@ -422,6 +426,7 @@ async function apiRoutes(req, res, url, u) {
       if (pr.status !== 'failed') throw err(409, 'Nothing failed: there is no stage to retry.');
       const last = await db.one('SELECT kind FROM jobs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 1', [pr.id]);
       if (!last) throw err(409, 'The failure was before rendering (story stage): fix the story and approve it again.');
+      await music.requireChoice(pr);
       await queueJob(u, pr, last.kind); // first: a full queue (429) leaves the project as it was
       pr.status = last.kind === 'final' ? 'queued_final' : 'queued_preview'; pr.data.lastError = null; await saveP(pr);
       return send(res, 200, await view(u, pr));
@@ -448,7 +453,12 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/packages' && m === 'GET') return send(res, 200, await packages.list(u));
   if (p === '/api/packages/refs' && m === 'POST') { editor(); return send(res, 200, await packages.refs(u, (await body(req)).url)); }
   if (p === '/api/packages/inspect' && m === 'POST') { editor(); return send(res, 200, await packages.inspect(u, (await body(req, INLINE_LIMIT * 1.5)).source)); }
-  if (p === '/api/packages/upload-url' && m === 'POST') { editor(); return send(res, 200, await packages.uploadUrl(u, (await body(req)).size)); }
+  // ---- uploads in parts, and the background song (server/music-hub.mjs)
+  if ((x = p.match(/^\/api\/uploads\/(package|music)$/)) && m === 'POST') { editor(); return send(res, 200, await music.part(u, x[1], await body(req, PART_LIMIT * 1.5))); }
+  if (p === '/api/music' && m === 'GET') return send(res, 200, await music.view(u));
+  if (p === '/api/music' && m === 'PUT') { editor(); const r = await music.save(u, await body(req)); await auth.log(u.id, 'music.upload', r.song?.name || '', ipOf(req)); return send(res, 200, r); }
+  if (p === '/api/music' && m === 'DELETE') { editor(); return send(res, 200, await music.remove(u)); }
+  if (p === '/api/music/all' && m === 'PUT') { editor(); return send(res, 200, await music.setAll(u, !!(await body(req)).on)); }
   if (p === '/api/packages/install' && m === 'POST') { editor(); const b = await body(req, INLINE_LIMIT * 1.5); const r = await packages.install(u, b); for (const k of r.results.filter((v) => v.ok)) await auth.log(u.id, 'package.install', `${k.name} -> ${b.destination}`, ipOf(req)); return send(res, 200, r); }
   if (p === '/api/packages/github-token' && m === 'PUT') return send(res, 200, await packages.saveToken(u, (await body(req)).token));
   if (p === '/api/packages/github-token' && m === 'DELETE') return send(res, 200, await packages.removeToken(u));
@@ -643,6 +653,7 @@ async function agentRoutes(req, res, url) {
   if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
   if (p === '/agent/tick') return send(res, 200, await social.tick());
   if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
+  if (p === '/agent/hello' && b.music) await music.fromPc(b.music);
   if (p === '/agent/packages') return send(res, 200, await packages.agentNext());
   if (p === '/agent/package-result') return send(res, 200, await packages.agentResult(b));
   if (p === '/agent/library-result') { await ws.agentResult(STR(b.id, 60), !!b.ok, b.error); return send(res, 200, { ok: true }); }
@@ -658,7 +669,7 @@ async function agentRoutes(req, res, url) {
     const onPc = new Set(((await metaGet('pcSkills', null))?.skills || []).map((k) => k.name));
     const webOnly = new Set((await db.q("SELECT meta FROM packages WHERE destination <> 'pc'")).flatMap((r) => JSON.parse(r.meta).skills || []));
     const skills = (pr.data.skills || []).filter((n) => onPc.has(n) || !webOnly.has(n));
-    return send(res, 200, { job: { id: j.id, kind: j.kind, projectId: pr.id, attempts: j.attempts }, project: { id: pr.id, ...pr.data, skills: skills.length ? skills : DEFAULT_SKILLS }, library: await libSnapshot() });
+    return send(res, 200, { job: { id: j.id, kind: j.kind, projectId: pr.id, attempts: j.attempts }, project: { id: pr.id, ...pr.data, skills: skills.length ? skills : DEFAULT_SKILLS }, music: await music.forJob(pr), library: await libSnapshot() });
   }
   const j = b.jobId ? await db.one('SELECT * FROM jobs WHERE id=$1', [STR(b.jobId, 60)]) : null;
   if (!j) return send(res, 404, { error: 'no such job' });

@@ -75,14 +75,6 @@ export function makePackagesHub({ db, store, enc, dec, getProject, agentInfo, pc
   }
 
   // ---------------------------------------------------------------- reading a source
-  /** where the browser sends a file from the member's computer */
-  async function uploadUrl(u, size) {
-    editor(u);
-    if (!(Number(size) > 0)) throw err(400, 'The file is empty.');
-    if (Number(size) > UPLOAD_LIMIT) throw err(413, `The file is larger than ${UPLOAD_LIMIT / 1048576} MB.`);
-    await store.remove([uploadKey(u)]).catch(() => {});
-    return store.uploadUrl(uploadKey(u));
-  }
   async function open(u, source) {
     if (source?.type === 'github') {
       const parsed = parseGitHub(source.url);
@@ -339,5 +331,5 @@ export function makePackagesHub({ db, store, enc, dec, getProject, agentInfo, pc
     return { ok: true };
   }
 
-  return { list, uploadUrl, refs, inspect, install, setEnabled, reinstall, uninstall, check, update, rollback, details, skillsFor, saveToken, removeToken, agentNext, agentResult, limits: LIMITS };
+  return { list, refs, inspect, install, setEnabled, reinstall, uninstall, check, update, rollback, details, skillsFor, saveToken, removeToken, agentNext, agentResult, limits: LIMITS };
 }

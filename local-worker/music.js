@@ -9,7 +9,7 @@ import { ENGINE, readJSON, writeJSON, now, httpErr, str } from './projects.js';
 const DIR = path.join(ENGINE, 'music');
 const META = path.join(DIR, 'profile.json');
 export const REFERENCE_URL = 'https://www.youtube.com/watch?v=ecvbCDTcAco';
-const DEFAULT = { id: 'reference-track', title: 'Reference Track', artist: '', source: REFERENCE_URL, license: '', file: null, duration: null, uploadedAt: null };
+const DEFAULT = { id: 'reference-track', title: 'Reference Track', artist: '', source: REFERENCE_URL, license: '', file: null, duration: null, uploadedAt: null, allVideos: false };
 
 export function musicProfile() {
   const m = { ...DEFAULT, ...readJSON(META, {}) };
@@ -23,15 +23,16 @@ export function saveMusicMeta(b) {
   const m = musicProfile();
   const out = { ...m, title: str(b.title ?? m.title, 120) || 'Reference Track', artist: str(b.artist ?? m.artist, 120), license: str(b.license ?? m.license, 300), source: REFERENCE_URL };
   fs.mkdirSync(DIR, { recursive: true });
-  writeJSON(META, { id: out.id, title: out.title, artist: out.artist, source: out.source, license: out.license, file: out.file, duration: out.duration, uploadedAt: out.uploadedAt });
+  if ('allVideos' in b) { if (b.allVideos && !m.hasAudio) throw httpErr(409, 'Upload the song first, then turn this on.'); out.allVideos = !!b.allVideos; }
+  writeJSON(META, { id: out.id, title: out.title, artist: out.artist, source: out.source, license: out.license, file: out.file, duration: out.duration, uploadedAt: out.uploadedAt, allVideos: out.allVideos });
   return musicProfile();
 }
 
 const TYPES = { 'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/wave': '.wav', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a', 'audio/aac': '.m4a', 'audio/ogg': '.ogg', 'audio/flac': '.flac' };
 /** the uploaded bytes must really be audio (ffprobe), at least 1 s long; otherwise nothing is kept */
-export function saveMusicFile(buf, type) {
-  const ext = TYPES[String(type || '').split(';')[0]];
-  if (!ext) throw httpErr(400, 'Upload an MP3, WAV, M4A, OGG or FLAC file you own or have a license for.');
+export function saveMusicFile(buf, type, filename = '') {
+  const named = /\.(mp3|wav|m4a|ogg|flac|aac|opus|wma|mp4|webm)$/i.exec(String(filename));
+  const ext = TYPES[String(type || '').split(';')[0]] || (named ? named[0].toLowerCase() : '.audio'); // ffprobe below decides
   fs.mkdirSync(DIR, { recursive: true });
   const tmp = path.join(DIR, `upload-${Date.now()}${ext}`);
   fs.writeFileSync(tmp, buf);
@@ -43,13 +44,13 @@ export function saveMusicFile(buf, type) {
   if (m.file) fs.rmSync(path.join(DIR, m.file), { force: true });
   const name = `reference-track${ext}`;
   fs.renameSync(tmp, path.join(DIR, name));
-  writeJSON(META, { id: m.id, title: m.title, artist: m.artist, source: REFERENCE_URL, license: m.license, file: name, duration: +dur.toFixed(3), codec: j.streams[0].codec_name, sampleRate: Number(j.streams[0].sample_rate), channels: j.streams[0].channels, uploadedAt: now() });
+  writeJSON(META, { id: m.id, title: m.title, artist: m.artist, source: REFERENCE_URL, license: m.license, file: name, duration: +dur.toFixed(3), codec: j.streams[0].codec_name, sampleRate: Number(j.streams[0].sample_rate), channels: j.streams[0].channels, uploadedAt: now(), allVideos: m.allVideos });
   return musicProfile();
 }
 export function deleteMusicFile() {
   const m = musicProfile();
   if (m.file) fs.rmSync(path.join(DIR, m.file), { force: true });
-  writeJSON(META, { id: m.id, title: m.title, artist: m.artist, source: REFERENCE_URL, license: m.license, file: null, duration: null, uploadedAt: null });
+  writeJSON(META, { id: m.id, title: m.title, artist: m.artist, source: REFERENCE_URL, license: m.license, file: null, duration: null, uploadedAt: null, allVideos: false });
   return musicProfile();
 }
 
@@ -64,4 +65,18 @@ export function cleanMusic(b = {}, old = MUSIC_DEFAULT) {
     fadeIn: num(b.fadeIn ?? old.fadeIn, 0, 0, 10), fadeOut: num(b.fadeOut ?? old.fadeOut, 0.3, 0.05, 10),
     short: ['ask', 'loop', 'silence'].includes(b.short ?? old.short) ? (b.short ?? old.short) : 'ask',
   };
+}
+
+/**
+ * Before a video is made: "all videos" turns music on; otherwise the video needs its own Yes or No.
+ * Returns the project's music settings to save (or null when nothing changes). Projects from before the choice existed
+ * (no p.music) keep working as they did.
+ */
+export function musicRule(p) {
+  if (!p.music) return null;
+  const prof = musicProfile();
+  const next = prof.allVideos ? { ...p.music, enabled: true, decided: true, short: p.music.short === 'ask' ? 'loop' : p.music.short } : p.music;
+  if (!next.decided) throw httpErr(409, 'Choose background music for this video first: YES or NO (Video Maker > Audio), or turn on "all videos" on the Auto Post page.');
+  if (next.enabled && !prof.hasAudio) throw httpErr(409, 'Background music is YES, but no song is uploaded. Upload it in Video Maker > Audio, or choose NO.');
+  return next === p.music ? null : next;
 }

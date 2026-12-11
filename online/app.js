@@ -125,8 +125,10 @@ function newPage() {
     <label style="flex:1"><span>Friend</span><select name="friend">${opt([['', '— none —'], ...LIB.characters.map((c) => [c.id, c.name])], draft.friend)}</select></label>
     <label style="flex:1"><span>Who can see it</span><select name="visibility">${opt([['private', 'Only me'], ['shared', 'Everyone here']], draft.visibility)}</select></label></div>
     ${LIB.characters.length ? '' : '<p class="callout">The character library arrives when the owner\'s render PC connects for the first time.</p>'}
+    <fieldset id="musicAsk" class="music-ask"><legend>Background music (required)</legend><label class="row"><input type="radio" name="music" value="yes" required ${draft.music === 'yes' ? 'checked' : ''}> Yes, use the song</label><label class="row"><input type="radio" name="music" value="no" ${draft.music === 'no' ? 'checked' : ''}> No music</label></fieldset>
     <div class="row"><button type="submit" name="go" value="write">Create and write the story with AI</button><button type="submit" name="go" value="self" class="ghost">Create, I write it myself</button></div><p class="err" id="e"></p></form></div>`);
   const f = $('#nf');
+  api('/api/music').then((m) => { if (m.allVideos && $('#musicAsk')) $('#musicAsk').innerHTML = '<legend>Background music</legend><p class="fine">Yes: you turned on music for all videos (Auto Post page).</p>'; }).catch(() => {});
   f.addEventListener('input', () => localStorage.setItem('bx.newDraft', JSON.stringify(Object.fromEntries(new FormData(f)))));
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); const go = e.submitter?.value; const d = Object.fromEntries(new FormData(f));
@@ -223,7 +225,7 @@ async function projectPage(id) {
   const tabs = [['story', 'Story'], ['skills', `Production Skills (${sel.length})`], ['settings', 'Characters, World & Settings'], ['export', 'Export'], ['engine', 'Engine']];
   shell('maker', `<div class="card vm-toolbar"><span class="vm-title">${esc(p.title)}</span><span class="badge">${esc(p.format || 'In This Town')}</span>${badge(p.status)}
     <div class="stages">${steps.map(([k, l]) => `<span class="${order.indexOf(k) < at ? 'done' : order.indexOf(k) === at || (k === 'queued_preview' && at === 2) || (k === 'rendering' && at === 4) ? 'on' : ''}">${l}</span>`).join('')}</div>
-    <span class="spacer"></span>${primary}</div>
+    <span class="spacer"></span>${!ed ? '' : p.musicForced ? '<span class="badge ok">Music: Yes (all videos)</span>' : `<label class="music-pick ${p.musicChoice ? '' : 'need'}"><span>Background music</span><select data-f="music">${p.musicChoice ? '' : '<option value="" selected disabled>Choose…</option>'}<option value="yes" ${p.musicChoice === 'yes' ? 'selected' : ''}>Yes</option><option value="no" ${p.musicChoice === 'no' ? 'selected' : ''}>No</option></select></label>`}${primary}</div>
   <div class="vm-body ${PJ.collapsed ? 'proj-collapsed' : ''}">
     <aside class="panel vm-left ${PJ.collapsed ? 'collapsed' : ''}" aria-label="Projects" id="pjpanel">${projectsPanel(list, p.id)}</aside>
     <div class="vm-center">
@@ -619,6 +621,41 @@ async function worldsPage(fromId = null) {
 }
 
 // ------------------------------------------------------------------ Skills
+// a file is sent through this website in small parts (one request cannot carry it all) and joined on the server
+const PART = 2.5 * 1024 * 1024;
+const b64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(blob); });
+async function sendParts(kind, blob, progress = () => {}) {
+  const total = Math.max(1, Math.ceil(blob.size / PART));
+  for (let i = 0; i < total; i++) {
+    progress(`Uploading ${Math.round((100 * i) / total)}%…`);
+    await api(`/api/uploads/${kind}`, 'POST', { index: i, total, data: await b64(blob.slice(i * PART, (i + 1) * PART)) });
+  }
+}
+
+// ---- background music (server/music-hub.mjs): your own song file, and yes or no for every video
+async function musicCard() {
+  const box = $('#musicCard'); if (!box) return;
+  const m = await api('/api/music');
+  box.innerHTML = `<span class="eyebrow">Background music</span>
+    <label class="row"><input type="checkbox" id="musicAll" ${m.allVideos ? 'checked' : ''} ${ME.user.role === 'viewer' ? 'disabled' : ''}> <b>Use background music for all my videos</b></label>
+    <p class="fine">${m.allVideos ? 'On: every video you make uses the song. It is cut exactly when the video ends.' : 'Off: you choose Yes or No on each video before it renders.'}</p>
+    ${m.song ? `<p>Song: <b>${esc(m.song.name)}</b> <span class="fine">(${(m.song.size / 1048576).toFixed(1)} MB, added by ${esc(m.song.by)})</span></p><audio controls preload="none" src="${esc(m.song.url)}" style="width:100%"></audio>`
+    : m.pc ? `<p class="fine">Using the song saved in the PC app: <b>${esc(m.pc.title)}</b>. A song uploaded here replaces it.</p>` : '<p class="callout">No song yet. Upload one to use background music.</p>'}
+    ${m.canUpload ? `<label><span>${m.song ? 'Replace the song' : 'Upload the song'} (MP3, WAV, M4A, OGG or FLAC, up to ${m.limit / 1048576} MB)</span><input type="file" id="songFile" accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,audio/*"></label>
+      <p class="fine">Only upload music you own or are allowed to use. BloxStash does not take audio from YouTube, and YouTube can claim or block videos that use music without permission.</p>
+      ${m.song ? '<button class="danger small" id="songDel">Remove the song</button>' : ''}` : '<p class="fine">The owner or an admin uploads the song.</p>'}
+    <p class="fine" id="songState"></p>`;
+  const say = (t) => { const el = $('#songState'); if (el) el.textContent = t; };
+  $('#musicAll').addEventListener('change', async (e) => { try { await api('/api/music/all', 'PUT', { on: e.target.checked }); toast(e.target.checked ? 'Music is on for all your videos' : 'You choose music per video'); musicCard(); } catch (er) { toast(er.message); musicCard(); } });
+  $('#songFile')?.addEventListener('change', async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    if (file.size > m.limit) return say(`That file is ${(file.size / 1048576).toFixed(1)} MB. The limit is ${m.limit / 1048576} MB.`);
+    try { e.target.disabled = true; await sendParts('music', file, say); say('Checking the file…'); await api('/api/music', 'PUT', { filename: file.name }); toast('Song saved'); musicCard(); }
+    catch (er) { say(`Upload failed: ${er.message}`); e.target.disabled = false; e.target.value = ''; }
+  });
+  $('#songDel')?.addEventListener('click', async () => { if (!confirm('Remove the song? Videos set to use music will ask for a new one.')) return; await api('/api/music', 'DELETE'); musicCard(); });
+}
+
 // ---- imported skills and plugins (server/packages-hub.mjs): install from GitHub or this computer, then manage
 const PKG_STATUS = { ready: ['Ready', 'ok'], disabled: ['Disabled', 'warn'], error: ['Error', 'bad'], waiting_pc: ['Waiting for Render PC', 'warn'], installing: ['Installing on Render PC', 'warn'] };
 const DEST = { website: 'Website (everyone)', pc: 'Render PC', project: 'One project', personal: 'My account' };
@@ -686,12 +723,10 @@ async function zipFolder(files) {
   e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, size, true); e.setUint32(16, at, true);
   return new Blob([...local, ...central, e], { type: 'application/zip' });
 }
-/** the chosen file goes straight to storage (a web request cannot carry 50 MB); once, then inspect and install read it */
+/** the chosen file is uploaded once, then inspect and install read it */
 async function sendUpload() {
   if (DLG.tab !== 'computer' || !DLG.upload || DLG.upload.sent) return;
-  const to = await api('/api/packages/upload-url', 'POST', { size: DLG.upload.blob.size });
-  const r = await fetch(to.url, { method: to.method, body: DLG.upload.blob, headers: { 'Content-Type': 'application/zip' } }).catch(() => null);
-  if (!r?.ok) throw new Error(`The upload did not finish${r ? ` (${r.status})` : ''}. Check your connection and try again.`);
+  await sendParts('package', DLG.upload.blob, (t) => { DLG.busy = t; drawDialog(); });
   DLG.upload.sent = true;
 }
 async function takeFiles(input) {
@@ -1020,6 +1055,8 @@ async function autopostPage(sub, arg) {
     ${d.history.map((h) => `<tr><td>${esc(when(h.at))}</td><td>${h.projectId ? `<a href="#/p/${esc(h.projectId)}">${esc(h.title || h.projectId)}</a>` : '—'}${h.videoKey ? `<br><small class="fine">${esc(h.videoKey.split('@')[1] || '')}</small>` : ''}</td><td>${esc((h.platform || '').split(',').map((p) => d.platforms[p] || p).join(', ') || '—')}</td><td>${esc(when(h.scheduledAt))}</td><td>${esc(h.mode)}</td><td>${esc(ACTION[h.action] || h.action)}${h.note ? `<br><small class="fine">${esc(h.note)}</small>` : ''}</td><td>${h.publishOk ? 'allowed' : '—'}</td><td>${h.byYou ? 'you' : 'automation'}${h.jobId ? `<br><small class="fine">job ${esc(h.jobId.slice(0, 8))}</small>` : ''}</td></tr>`).join('')}</table></div>` : '<p class="fine">No decisions yet.</p>'}</div>`;
   shell('autopost', `${flash}${d.notices.map((n) => `<p class="callout ${n.level === 'bad' ? 'bad' : ''}">${esc(n.text)}</p>`).join('')}<div class="owner-grid">${accounts}${offers}</div><div class="owner-grid">${mode}${hist}</div>
     <p class="fine">Publishing uses the official YouTube Data API. A post with a future time is uploaded early as private and YouTube itself makes it public at that time, so it does not depend on this page or on the render PC being on. ${d.agent.online ? 'The render PC is online and checks for due posts every minute.' : 'The render PC is offline: posts waiting for permission or for their video are handled when it is back (or once a day by the website).'}</p>`);
+  $('#page').insertAdjacentHTML('afterbegin', '<div class="card" id="musicCard"><p class="fine">Loading background music…</p></div>');
+  musicCard().catch((er) => { const x = $('#musicCard'); if (x) x.innerHTML = `<p class="callout bad">${esc(er.message)}</p>`; });
   const rulesBody = () => { const f = new FormData($('#rules')); return { platforms: f.getAll('platforms'), days: f.getAll('days').map(Number), times: String(f.get('times')).split(/[,\s]+/).filter(Boolean), maxPerDay: f.get('maxPerDay'), spacingMin: f.get('spacingMin'), zone: f.get('zone'), startDate: f.get('startDate'), endDate: f.get('endDate'), visibility: f.get('visibility') }; };
   $('#rules').addEventListener('submit', async (e) => { e.preventDefault(); try { await api('/api/autopost/rules', 'PUT', rulesBody()); toast('Rules saved'); autopostPage(); } catch (er) { toast(er.message); } });
   onChange = async (e) => {

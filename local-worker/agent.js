@@ -25,11 +25,11 @@ async function hub(p, body = {}) {
   if (!r.ok) throw new Error(`hub ${p}: ${r.status} ${d.error || ''}`);
   return d;
 }
-function worker(method, p, body) {
+function worker(method, p, body, type = null) {
   const token = fs.readFileSync(path.join(ENGINE, '.worker-token'), 'utf8').trim();
   return new Promise((resolve, reject) => {
-    const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const rq = http.request({ host: '127.0.0.1', port: WORKER, path: p, method, headers: { host: `127.0.0.1:${WORKER}`, 'x-worker-token': token, 'content-type': 'application/json', ...(data ? { 'content-length': data.length } : {}) } }, (res) => {
+    const data = body ? (type ? body : Buffer.from(JSON.stringify(body))) : null;
+    const rq = http.request({ host: '127.0.0.1', port: WORKER, path: p, method, headers: { host: `127.0.0.1:${WORKER}`, 'x-worker-token': token, 'content-type': type || 'application/json', ...(data ? { 'content-length': data.length } : {}) } }, (res) => {
       let s = ''; res.on('data', (c) => { s += c; }); res.on('end', () => { let j = null; try { j = JSON.parse(s); } catch { /* text */ } if (res.statusCode >= 400) reject(new Error((j && j.error) || `worker ${res.statusCode}`)); else resolve(j); });
     });
     rq.on('error', () => reject(new Error('The video worker is not running on this PC (npm run worker).')));
@@ -57,7 +57,8 @@ async function follow(jobId, localJobId) {
   }
 }
 
-async function runJob({ job, project, library }) {
+const MUSIC_SEEN = path.join(ENGINE, 'agent-music.json'); // which website song this PC already has
+async function runJob({ job, project, library, music }) {
   const map = readJSON(MAP, {});
   let localId = map[project.id];
   if (!localId || !fs.existsSync(projectDir(localId))) {
@@ -65,6 +66,21 @@ async function runJob({ job, project, library }) {
     localId = np.id; map[project.id] = localId; writeJSON(MAP, map);
   }
   log(`${job.kind} for "${project.title}" (local project ${localId})`);
+  // background music: the website's yes/no for this video, with its song (the mixer cuts it at the last frame)
+  const useMusic = async () => {
+    if (!music) return;
+    if (music.enabled && music.song) {
+      const seen = readJSON(MUSIC_SEEN, {}), have = await worker('GET', '/api/music');
+      if (seen.at !== music.song.at || !have.hasAudio) {
+        const r = await fetch(music.song.url);
+        if (!r.ok) throw new Error(`could not download the song (${r.status})`);
+        await worker('POST', '/api/music/file', Buffer.from(await r.arrayBuffer()), music.song.type);
+        writeJSON(MUSIC_SEEN, { at: music.song.at, name: music.song.name });
+        log(`song "${music.song.name}" downloaded`);
+      }
+    }
+    await worker('PUT', `/api/video-projects/${localId}`, { music: { enabled: music.enabled, short: 'loop' } });
+  };
   // crash recovery: if this PC is still rendering (or was interrupted) for this project, follow or resume that job
   const lp = await worker('GET', `/api/video-projects/${localId}`), cur = lp.job;
   const kindSteps = job.kind === 'preview' ? 'stills' : 'qa';
@@ -91,7 +107,8 @@ async function runJob({ job, project, library }) {
     } else {
       if (!adopt && project.skills?.length) await worker('PUT', `/api/video-projects/${localId}`, { skills: project.skills }); // the website's current selection
       if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'stills' });
-      const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'final' });
+      if (!adopt) await useMusic();
+      const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'final', website: true });
       const j = await follow(job.id, lj.id);
       if (j.cancelled) return log('cancelled by the user');
       if (j.state !== 'done') return fail(j.step || 'render', j.errors?.at(-1)?.message || `job ${j.state}`);
@@ -170,7 +187,7 @@ for (;;) {
   try {
     if (await applyLibraryChanges()) lastLib = 0; // edits made on the website: apply them here, then sync at once
     if (await applyPackages()) lastLib = 0; // report the new skill list straight away
-    if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
+    if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), music: await worker('GET', '/api/music').catch(() => null), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
     const c = await hub('/agent/claim');
     if (c.job) await runJob(c);
     else await sleep(15000);

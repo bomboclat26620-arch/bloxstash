@@ -50,6 +50,7 @@ async function load() {
   }
   A.fails = 0;
   try {
+    A.music = await api('/api/music').catch(() => null);
     const [status, accounts, posts, history, downloads] = await Promise.all([api('/api/auto-post/status'), api('/api/auto-post/accounts'), api('/api/auto-post/posts'), api('/api/auto-post/history'), api('/api/downloads')]);
     if (!A) return;
     Object.assign(A, { status, accounts, posts, history, videos: downloads.items.filter((x) => x.status === 'completed' && !x.missing), loadError: null });
@@ -77,6 +78,7 @@ function render() {
     <div><h2>AUTO POST</h2><p class="fine">Manage your connected accounts, schedule Roblox videos, and publish content across your social platforms.</p></div>
     <button class="btn" data-a="create" ${A.videos.length ? '' : 'disabled title="No completed videos yet"'}>+ CREATE POST</button>
   </div>
+  ${A.music ? `<div class="card"><h3>Background music</h3><label class="row"><input type="checkbox" data-a="music-all" ${A.music.allVideos ? 'checked' : ''} style="width:auto"> <b>Use background music for all videos</b></label><p class="fine">${A.music.allVideos ? 'On: every video made on this PC uses your song, cut when the video ends.' : 'Off: you choose YES or NO on each video.'} ${A.music.hasAudio ? `Song: ${esc(A.music.title)}.` : 'No song yet: upload it in Video Maker > Audio.'}</p></div>` : ''}
   <div class="ap-stats">${[['Connected accounts', st.connected], ['Videos ready', A.videos.length], ['Scheduled posts', st.scheduled], ['Published posts', st.published], ['Failed posts', st.failed]].map(([l, v]) => `<div class="card"><b>${v}</b><span>${l}</span></div>`).join('')}</div>
   ${A.status.settings.emergencyStop ? '<p class="callout bad">Emergency stop is ON: nothing will be published until you turn it off in Settings.</p>' : A.status.settings.paused ? '<p class="callout warn">Publishing is paused.</p>' : ''}
   <div class="ap-tabs">${[['overview', 'Overview'], ['queue', 'Publishing Queue'], ['accounts', 'Connected Accounts'], ['history', 'Publishing History'], ['settings', 'Settings']].map(([k, l]) => `<button class="${A.tab === k ? 'on' : ''}" data-a="tab" data-v="${k}">${l}</button>`).join('')}</div>
@@ -293,6 +295,7 @@ function composer(post, focus) {
 }
 
 async function onClick(e) {
+  if (e.target.dataset?.a === 'music-all') { try { await api('/api/music', 'PUT', { allVideos: e.target.checked }); A.ui.toast(e.target.checked ? 'Music is on for all videos' : 'You choose music per video'); } catch (er) { A.ui.toast(er.message); } return load(); }
   const b = e.target.closest('[data-a]');
   if (!b || !A) return;
   const a = b.dataset.a, id = b.dataset.id, v = b.dataset.v;

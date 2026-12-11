@@ -3,6 +3,13 @@
 Versions follow semantic versioning (vMAJOR.MINOR.PATCH). Each version is a git tag on GitHub; Owner Control reads
 the newest tag and its section here. Release steps: docs/releasing.md.
 
+## v1.14.0 - 2026-12-11
+- Background music on the website and PC: every video needs Yes or No before it renders. "Use background music for all
+  videos" on Auto Post turns it on for all of them. The song is a file you upload (MP3, WAV, M4A, OGG, FLAC, up to
+  50 MB); nothing is taken from YouTube. It is cut at the last frame and loops if it is shorter than the video.
+- Upload fixes: files are now sent through the website in small parts instead of straight to storage; the PC app no
+  longer refuses a good audio file because Windows reports no file type.
+
 ## v1.13.0 - 2026-12-11
 - Skill and plugin limit raised to 50 MB (uploads, one package, GitHub downloads). Uploads go straight to storage and
   large render-PC installs are fetched from there; the database keeps only the text files.

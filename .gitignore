@@ -54,3 +54,4 @@ video-engine/caption-test/
 video-engine/voice-test/
 video-engine/ai-router.json
 .claude/skills-staging/
+video-engine/agent-music.json

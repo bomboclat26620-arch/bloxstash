@@ -365,3 +365,12 @@ details.getkey { margin-top: 8px; } details.getkey summary { cursor: pointer; fo
 .pk-dlg .seg { margin: 10px 0; }
 .pk-dlg .skill-card { margin: 6px 0; }
 .pk-md { white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; font-size: 11.5px; background: var(--item); border-radius: 10px; padding: 10px; }
+
+/* background music choice */
+.music-ask { border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px; margin: 10px 0; }
+.music-ask legend { font-size: 11px; color: var(--muted); font-weight: 600; padding: 0 6px; }
+.music-ask label { margin: 6px 0; }
+.music-pick { display: flex; gap: 8px; align-items: center; margin: 0; }
+.music-pick > span { margin: 0; white-space: nowrap; }
+.music-pick select { width: auto; padding: 8px 10px; }
+.music-pick.need select { border-color: var(--yellow); }

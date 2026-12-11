@@ -11,7 +11,7 @@ const POSES = ['idle', 'wave', 'point', 'armsUp', 'shrug', 'facepalm', 'cross', 
 const EXPRS = ['neutral', 'smile', 'smug', 'grin', 'suspicious', 'proud', 'shocked', 'awe', 'nervous', 'bored', 'wink', 'worried'];
 
 async function api(path, { method = 'GET', body, raw } = {}) {
-  const res = await fetch(path, { method, headers: raw ? { 'Content-Type': raw.type, 'X-BloxStash': '1' } : { 'Content-Type': 'application/json', 'X-BloxStash': '1' }, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) });
+  const res = await fetch(path, { method, headers: raw ? { 'Content-Type': raw.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(raw.name || ''), 'X-BloxStash': '1' } : { 'Content-Type': 'application/json', 'X-BloxStash': '1' }, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) });
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
@@ -361,6 +361,7 @@ function newProjectHTML() {
   <label class="field"><span>Main character</span><select id="np-hero">${opt(V.lib.characters.map((c) => [c.id, c.name]), 'milo')}</select></label>
   <label class="field"><span>Supporting character</span><select id="np-friend">${opt([['', '— none —'], ...V.lib.characters.map((c) => [c.id, c.name])], 'nova')}</select></label>
   <div class="field-pair"><label class="field"><span>Length (rule: 50-60 s)</span><select id="np-len">${opt(LENGTHS.map((n) => [n, n + ' seconds']), 55)}</select></label>
+  <label class="field"><span>Background music (required)</span><select id="np-music"><option value="">Choose…</option><option value="yes">Yes, use the song</option><option value="no">No music</option></select></label>
   <label class="field"><span>Output</span><select id="np-preset">${opt([['1080x1920', '1080 × 1920'], ['1440x2560', '1440 × 2560 (repo default)']], '1080x1920')}</select></label></div>
   <button class="btn" data-a="create" style="width:100%">Create project</button>`;
 }
@@ -476,7 +477,7 @@ function musicHTML(p) {
   <div class="vm-music">
     <p><b>SONG:</b> ${esc(t.title || 'Reference Track')}${t.artist ? ` · <b>ARTIST:</b> ${esc(t.artist)}` : ''}<br><b>SOURCE:</b> <a href="${esc(t.source)}" target="_blank" rel="noopener noreferrer">${esc(t.source)}</a> <span class="fine">(reference only: BloxStash never downloads audio from YouTube)</span></p>
     <div class="row wrap"><button class="btn tiny ${m.enabled ? '' : 'ghost'}" data-a="musicyes">YES, USE THIS SONG</button><button class="btn tiny ${!m.enabled ? '' : 'ghost'}" data-a="musicno">NO, DON'T USE MUSIC</button>
-      <span class="badge ${m.enabled ? 'ok' : ''}">${m.decided ? (m.enabled ? 'Selected: YES' : 'Selected: NO') : 'Not chosen yet: NO music unless you pick YES'}</span></div>
+      <span class="badge ${m.enabled ? 'ok' : ''}">${m.decided ? (m.enabled ? 'Selected: YES' : 'Selected: NO') : 'Not chosen yet: pick YES or NO before the video can be made'}</span></div>
     ${t.hasAudio ? `<audio controls preload="none" src="/api/music/file?t=${encodeURIComponent(t.uploadedAt || '')}" style="width:100%"></audio>
       <p class="fine">Audio file: ${esc(t.file)} · ${t.duration.toFixed(2)} s · ${esc(t.codec || '')} ${t.sampleRate || ''} Hz · uploaded ${new Date(t.uploadedAt).toLocaleString()} · <button class="tiny" data-a="musicdel">remove file</button></p>`
       : `<p class="callout warn">Audio file required. Upload an authorized version of the selected song.</p>`}
@@ -864,7 +865,8 @@ async function onClick(e) {
     b.disabled = true;
     if (a === 'create') {
       const castIds = [val('np-hero'), val('np-friend')].filter(Boolean);
-      const np = await api('/api/video-projects', { method: 'POST', body: { format: val('np-format'), title: val('np-title'), premise: val('np-premise'), worldId: val('np-world'), castIds, targetSeconds: Number(val('np-len')), preset: val('np-preset') } });
+      if (!val('np-music') && !V.music?.allVideos) return V.ui.toast('Choose background music: Yes or No');
+      const np = await api('/api/video-projects', { method: 'POST', body: { music: val('np-music') || (V.music?.allVideos ? 'yes' : ''), format: val('np-format'), title: val('np-title'), premise: val('np-premise'), worldId: val('np-world'), castIds, targetSeconds: Number(val('np-len')), preset: val('np-preset') } });
       V.projectId = np.id; localStorage.setItem('vm.project', np.id); V.tab = 'story'; localStorage.removeItem(NPKEY); // the idea now lives in the saved project
       ui.toast('Project created: write or generate the script, then approve it');
     } else if (a === 'dup') {
