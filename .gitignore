@@ -56,3 +56,4 @@ video-engine/ai-router.json
 .claude/skills-staging/
 video-engine/agent-music.json
 video-engine/agent-editor.json
+bloxstash-source-*.zip

@@ -202,8 +202,8 @@ export async function chatFull(id, { system, user, model, signal, timeoutMs = 12
     if (!P) throw new ProviderError('not_found', 'Not a text provider');
     // Groq: no JSON mode (its server-side check rejects long answers from some models and the failed try still counts
     // against the free tier's tokens-per-minute) and a capped answer, because Groq counts the answer room in that limit.
-    const groq = id === 'groq';
-    const req = (strict) => call(`${base || baseOf(id, ns, directKey)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: strict ? 0.9 : 0.7, ...(groq ? { max_tokens: Math.max(1200, Math.min(maxTokens, 7600 - Math.ceil((system.length + user.length) / 3.5))), ...(/gpt-oss/.test(model || P.model) ? { reasoning_effort: 'low' } : {}) } : {}), ...(strict && !groq ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
+    const groq = id === 'groq', noJsonMode = groq || !!P.local || !!P.custom; // FreeLLMAPI routes to many providers: not all accept response_format
+    const req = (strict) => call(`${base || baseOf(id, ns, directKey)}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || P.model, temperature: strict ? 0.9 : 0.7, ...(groq ? { max_tokens: Math.max(1200, Math.min(maxTokens, 7600 - Math.ceil((system.length + user.length) / 3.5))), ...(/gpt-oss/.test(model || P.model) ? { reasoning_effort: 'low' } : {}) } : {}), ...(strict && !noJsonMode ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }) }, { timeoutMs, signal });
     let r;
     // Groq's JSON mode rejects some long answers server-side ("Failed to validate JSON", HTTP 400). The callers parse and
     // validate the JSON themselves, so one retry without JSON mode is safe; any other error is reported as it is.

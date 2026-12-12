@@ -9,6 +9,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { ROOT, ENGINE, projectDir, readJSON, writeJSON } from './projects.js';
 import { envKey } from './pipeline.js';
+import { serveRelayed } from './ai-relay.js';
 
 const HUB = (envKey('HUB_URL') || 'http://127.0.0.1:8095').replace(/\/$/, '');
 const TOKEN = envKey('AGENT_TOKEN') || (fs.existsSync(path.join(ENGINE, 'hub', '.agent-token')) ? fs.readFileSync(path.join(ENGINE, 'hub', '.agent-token'), 'utf8').trim() : '');
@@ -52,6 +53,7 @@ async function follow(jobId, localJobId) {
     await sleep(8000);
     const j = await worker('GET', `/api/video-jobs/${localJobId}`);
     const r = await hub('/agent/progress', { jobId, progress: { step: j.step, done: j.progress?.done, total: j.progress?.total, frames: j.frames, state: j.state } }).catch(() => ({}));
+    if (r.aiWaiting) serveAi();
     if (r.cancelled) { await worker('POST', `/api/video-jobs/${localJobId}/cancel`).catch(() => {}); return { cancelled: true }; }
     if (['done', 'failed', 'cancelled', 'paused', 'interrupted'].includes(j.state)) return j;
   }
@@ -145,6 +147,9 @@ async function sendEditor(hubId, localId) {
 }
 async function syncEditors() { let n = 0; for (const [hubId, localId] of Object.entries(readJSON(MAP, {}))) if (fs.existsSync(projectDir(localId)) && await sendEditor(hubId, localId).catch(() => false)) n++; return n; }
 
+let servingAi = false;
+async function serveAi() { if (servingAi) return; servingAi = true; try { await serveRelayed(hub, log); } catch (e) { log(`relayed AI request: ${e.message}`); } finally { servingAi = false; } }
+
 /** the installed skills on this PC, without local paths (shown on the website's Skills page) */
 async function pcSkills() {
   try { const r = await worker('GET', '/api/skills-hub'); return (r.skills || []).map((k) => ({ name: k.name, title: k.title, description: k.description, version: k.version, commit: k.source?.commit || k.commit || null, enabled: k.enabled, mandatory: k.mandatory, valid: k.valid, problems: k.problems, files: k.files, repo: k.source?.repo || null, url: k.source?.url || null, installedAt: k.installedAt || k.source?.installedAt || null })); }
@@ -206,7 +211,8 @@ for (;;) {
     if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), music: await worker('GET', '/api/music').catch(() => null), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
     if (Date.now() - lastEd > 5 * 60000) { lastEd = Date.now(); const n = await syncEditors(); if (n) log(`editor data sent for ${n} project(s)`); }
     const c = await hub('/agent/claim');
+    if (c.aiWaiting) await serveAi();
     if (c.job) await runJob(c);
-    else await sleep(15000);
+    else await sleep(c.aiWaiting ? 500 : 8000);
   } catch (e) { log(e.message); await sleep(30000); }
 }

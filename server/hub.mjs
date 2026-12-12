@@ -205,8 +205,33 @@ async function prefsGet(u) { const r = await db.one('SELECT prefs FROM user_pref
 async function prefsSet(u, patch) { const cur = await prefsGet(u), next = { ...cur, ...patch }; await db.q('INSERT INTO user_prefs(user_id,prefs) VALUES($1,$2) ON CONFLICT (user_id) DO UPDATE SET prefs=excluded.prefs', [u.id, JSON.stringify(next)]); return next; }
 
 // ---- every AI request on the website goes through the provider router (server/ai-router-hub.mjs)
+// A server that runs on the owner's PC (FreeLLMAPI, Ollama, LM Studio) cannot be reached from the website: the request is
+// handed to the render PC, which calls it on 127.0.0.1 and sends the answer back. Only the owner's own key, or a key the
+// owner shared, goes there (a member's own local server is on the member's computer, which the website cannot reach).
+const relayWait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function relayAI(u, id, k, payload, waitMs = 52000) {
+  const name = AI_NAMES[id] || id;
+  if (k.mine && !auth.isOwner(u)) throw Object.assign(new Error(`${name} on the website runs through the owner's render PC. Ask the owner to share their ${name} key (Connect AI > Share with members), or use ${name} in the PC app on your own computer.`), { kind: 'not_configured' });
+  if (!(await agentInfo()).online) throw Object.assign(new Error(`${name} runs on the render PC, and the render PC is offline. Start it (it starts by itself when the PC signs in), then try again.`), { kind: 'unreachable' });
+  const rid = crypto.randomUUID();
+  await db.q('INSERT INTO ai_relay(id,user_id,provider,request,state,result,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7)', [rid, u.id, id, enc(JSON.stringify({ ...payload, signal: undefined, key: k.key, model: k.model || null })), 'queued', null, now()]);
+  const t0 = Date.now();
+  try {
+    let r = null;
+    while (Date.now() - t0 < waitMs) {
+      if (payload.signal?.aborted) throw Object.assign(new Error('The request was cancelled.'), { kind: 'cancelled' });
+      await relayWait(800);
+      r = await db.one('SELECT state, result FROM ai_relay WHERE id=$1', [rid]);
+      if (r?.state === 'done') { const x = JSON.parse(dec(r.result)); if (x.ok) return x; throw Object.assign(new Error(x.message || `${name} failed on the render PC.`), { kind: x.kind || 'provider_error' }); }
+    }
+    // never picked up: safe to try another provider; picked up: it may have been sent, so it is not repeated
+    throw r?.state === 'running' ? Object.assign(new Error(`${name} on the render PC did not answer within ${Math.round(waitMs / 1000)} s.`), { kind: 'timeout' })
+      : Object.assign(new Error(`The render PC did not pick up the ${name} request within ${Math.round(waitMs / 1000)} s (it may be busy or asleep).`), { kind: 'unreachable' });
+  } finally { await db.q('DELETE FROM ai_relay WHERE id=$1', [rid]).catch(() => {}); }
+}
 async function callProvider(u, id, { system, user, signal, maxTokens }) {
   if (id === 'gateway') return gwHub.chat(u, { system, user, signal, maxTokens });
+  if (TEXT_PROVIDERS[id]?.local) { const k = await keyFor(u, id); if (!k) throw Object.assign(new Error(`${AI_NAMES[id]} has no saved key here.`), { kind: 'not_configured' }); const r = await relayAI(u, id, k, { system, user, maxTokens: maxTokens || 16000, json: true, signal }); return { text: r.text, model: r.model, usage: r.usage }; }
   const k = await keyFor(u, id);
   const r = await chatFull(id, { base: AI_TEST_BASE, system, user, key: k.key, model: k.model || undefined, signal, ...(maxTokens ? { maxTokens } : {}) });
   return { text: r.text, model: r.model, usage: r.usage };
@@ -620,7 +645,7 @@ async function apiRoutes(req, res, url, u) {
   if (p === '/api/router' && m === 'PUT') return send(res, 200, await router.savePrefs(u, await body(req)));
   if (p === '/api/router/management' && m === 'GET') return send(res, 200, await router.management(u));
   if (p === '/api/router/management' && m === 'PUT') { const b = await body(req); const r = await router.saveManagement(u, b); await auth.log(u.id, 'ai.workspace-settings', Object.keys(b).join(','), ipOf(req)); return send(res, 200, r); }
-  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).filter(([k]) => k !== 'gateway').map(([k, v]) => [k, { name: v.name, model: v.model, text: true }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
+  if (p === '/api/keys' && m === 'GET') return send(res, 200, { keys: await keysView(u), providers: { ...Object.fromEntries(Object.entries(TEXT_PROVIDERS).filter(([k]) => k !== 'gateway').map(([k, v]) => [k, { name: v.name, model: v.model, text: true, ...(v.local ? { note: k === 'freellmapi' ? 'Runs on your render PC: install FreeLLMAPI there (http://localhost:3001), copy the unified key (starts with freellmapi-) from its Keys page and paste it here. The website sends requests through your render PC. Model "auto" lets FreeLLMAPI pick.' : 'Runs on your render PC: the website sends requests through it. Any text works as the key.' } : {}) }])), ...OTHER_PROVIDERS }, getKey: GET_KEY, canShare: u.role === 'owner' });
   if ((x = p.match(/^\/api\/keys\/(openai|groq|deepseek|openrouter|mistral|cerebras|together|fireworks|xai|perplexity|nvidia|github|ollama|lmstudio|freellmapi|customai|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)$/))) {
     if (u.role === 'viewer') throw err(403, 'Viewers cannot add AI keys.');
     if (m === 'PUT') {
@@ -642,7 +667,15 @@ async function apiRoutes(req, res, url, u) {
   if ((x = p.match(/^\/api\/keys\/(openai|groq|deepseek|openrouter|mistral|cerebras|together|fireworks|xai|perplexity|nvidia|github|ollama|lmstudio|freellmapi|customai|gemini|anthropic|elevenlabs|youtube|instagram|tiktok)\/test$/)) && m === 'POST') {
     const k = await keyFor(u, x[1]); if (!k) throw err(400, 'No key saved for this provider.');
     // a server on your own computer, or an address the website has no field for, cannot be reached from here
-    if (TEXT_PROVIDERS[x[1]]?.local || TEXT_PROVIDERS[x[1]]?.custom) return send(res, 200, { state: 'failed', kind: 'unreachable', detail: `${TEXT_PROVIDERS[x[1]].name} cannot be tested from the website: ${TEXT_PROVIDERS[x[1]].local ? 'it runs on your own computer' : 'it needs its own address'}. Set it up and test it in the PC app (Connect AI).` });
+    if (TEXT_PROVIDERS[x[1]]?.custom) return send(res, 200, { state: 'failed', kind: 'unreachable', detail: `${TEXT_PROVIDERS[x[1]].name} cannot be tested from the website: it needs its own address. Set it up and test it in the PC app (Connect AI).` });
+    if (TEXT_PROVIDERS[x[1]]?.local) {
+      const t1 = Date.now();
+      let r; try { const a = await relayAI(u, x[1], k, { system: 'Reply with the single word OK.', user: 'OK', maxTokens: 200, json: false, test: true }, 45000); r = { state: 'connected', detail: `Key valid; ${a.model || 'the model'} answered through your render PC (${a.base || 'local server'})`, ms: Date.now() - t1 }; }
+      catch (e) { r = { state: 'failed', kind: e.kind || 'provider_error', detail: e.message }; }
+      if (k.mine) await db.q('UPDATE user_keys SET status=$1 WHERE user_id=$2 AND provider=$3', [JSON.stringify({ ...r, at: now() }), u.id, x[1]]);
+      if (r.state === 'connected') await router.clearHealth(u, x[1]);
+      return send(res, 200, r);
+    }
     const t0 = Date.now();
     const social = async (fn) => { try { return { state: 'connected', ...(await fn()) }; } catch (e) { return { state: 'failed', kind: e.kind || 'provider_error', detail: e.message }; } };
     const r = x[1] === 'instagram' ? await social(() => testInstagram(k.key, DATA_TEST ? DATA_TEST + '/ig' : undefined)) : x[1] === 'tiktok' ? await social(() => testTikTok(k.key, DATA_TEST ? DATA_TEST + '/tt' : undefined)) : x[1] === 'youtube' ? await testYouTube(k.key) : { ...(await testProvider(x[1], k.model || undefined, null, k.key, AI_TEST_BASE && TEXT_PROVIDERS[x[1]] && !['openai', 'groq'].includes(x[1]) ? AI_TEST_BASE : null)), ms: Date.now() - t0 };
@@ -663,6 +696,11 @@ async function agentRoutes(req, res, url) {
   if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
   if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
   if (p === '/agent/editor') { const id = STR(b.projectId, 60); if (!id || !(await db.one('SELECT id FROM projects WHERE id=$1', [id])) || !b.editor || typeof b.editor !== 'object') return send(res, 404, { error: 'no such project' }); await metaSet(`editor:${id}`, { ...b.editor, receivedAt: now() }); return send(res, 200, { ok: true }); }
+  if (p === '/agent/ai-next') {
+    const r = (await db.q("UPDATE ai_relay SET state='running', updated_at=$1 WHERE id = (SELECT id FROM ai_relay WHERE state='queued' ORDER BY created_at LIMIT 1) RETURNING *", [now()]))[0];
+    return send(res, 200, r ? { id: r.id, provider: r.provider, ...JSON.parse(dec(r.request)) } : { id: null });
+  }
+  if (p === '/agent/ai-result') { await db.q("UPDATE ai_relay SET state='done', result=$1, updated_at=$2 WHERE id=$3 AND state='running'", [enc(JSON.stringify({ ok: !!b.ok, text: STR(b.text, 200000), model: STR(b.model, 120), base: STR(b.base, 120), usage: b.usage && typeof b.usage === 'object' ? { input: Number(b.usage.input) || null, output: Number(b.usage.output) || null } : null, kind: STR(b.kind, 40), message: STR(b.message, 400) })), now(), STR(b.id, 60)]); return send(res, 200, { ok: true }); }
   if (p === '/agent/tick') return send(res, 200, await social.tick());
   if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
   if (p === '/agent/hello' && b.music) await music.fromPc(b.music);
@@ -675,7 +713,8 @@ async function agentRoutes(req, res, url) {
     await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running' AND lease_until < $1 AND attempts < 3", [now()]);
     await db.q("UPDATE jobs SET state='failed', error='The render PC stopped 3 times during this job.', updated_at=$1 WHERE state='running' AND lease_until < $1", [now()]);
     const j = (await db.q("UPDATE jobs SET state='running', lease_until=$1, updated_at=$2 WHERE id = (SELECT id FROM jobs WHERE state='queued' ORDER BY created_at LIMIT 1) RETURNING *", [new Date(Date.now() + 20 * 60000).toISOString(), now()]))[0];
-    if (!j) return send(res, 200, { job: null });
+    const aiWaiting = Number((await db.one("SELECT COUNT(*) AS n FROM ai_relay WHERE state='queued'"))?.n || 0);
+    if (!j) return send(res, 200, { job: null, aiWaiting });
     const pr = await loadP(j.project_id);
     pr.status = j.kind === 'preview' ? 'rendering_preview' : 'rendering'; await saveP(pr);
     const onPc = new Set(((await metaGet('pcSkills', null))?.skills || []).map((k) => k.name));
@@ -685,7 +724,7 @@ async function agentRoutes(req, res, url) {
   }
   const j = b.jobId ? await db.one('SELECT * FROM jobs WHERE id=$1', [STR(b.jobId, 60)]) : null;
   if (!j) return send(res, 404, { error: 'no such job' });
-  if (p === '/agent/progress') { if (j.state !== 'running') return send(res, 200, { cancelled: j.state === 'cancelled', state: j.state }); await db.q('UPDATE jobs SET progress=$1, lease_until=$2, updated_at=$3 WHERE id=$4', [JSON.stringify(b.progress || {}), new Date(Date.now() + 20 * 60000).toISOString(), now(), j.id]); return send(res, 200, { cancelled: false }); }
+  if (p === '/agent/progress') { const aiWaiting = Number((await db.one("SELECT COUNT(*) AS n FROM ai_relay WHERE state='queued'"))?.n || 0); if (j.state !== 'running') return send(res, 200, { cancelled: j.state === 'cancelled', state: j.state, aiWaiting }); await db.q('UPDATE jobs SET progress=$1, lease_until=$2, updated_at=$3 WHERE id=$4', [JSON.stringify(b.progress || {}), new Date(Date.now() + 20 * 60000).toISOString(), now(), j.id]); return send(res, 200, { cancelled: false, aiWaiting }); }
   if (p === '/agent/upload-url') { const name = STR(b.name, 60).replace(/[^\w.\-]/g, ''); return send(res, 200, await store.uploadUrl(`${j.project_id}/${j.id}/${name}`)); }
   if (p === '/agent/done' || p === '/agent/fail') {
     const pr = await loadP(j.project_id);

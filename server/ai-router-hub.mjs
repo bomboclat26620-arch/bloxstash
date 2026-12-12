@@ -9,7 +9,8 @@ export const ROUTER_SCHEMA = `
 CREATE TABLE IF NOT EXISTS ai_health (user_id TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, message TEXT, until_ms TEXT, at TEXT NOT NULL, PRIMARY KEY (user_id, provider));
 CREATE TABLE IF NOT EXISTS ai_log (id TEXT PRIMARY KEY, at TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT, task TEXT NOT NULL, requested TEXT, used TEXT, model TEXT,
   status TEXT NOT NULL, kind TEXT, attempts TEXT, input_tokens INTEGER, output_tokens INTEGER);
-CREATE INDEX IF NOT EXISTS ai_log_user ON ai_log(user_id, at)`;
+CREATE INDEX IF NOT EXISTS ai_log_user ON ai_log(user_id, at);
+CREATE TABLE IF NOT EXISTS ai_relay (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`;
 
 const err = (code, message) => Object.assign(new Error(message), { code });
 const now = () => new Date().toISOString();
