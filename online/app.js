@@ -83,6 +83,7 @@ async function route() {
   // refreshed in the background (one round trip less before every page); a lost session still shows the sign-in screen
   api('/api/me').then((m) => { if (ME) ME = { ...ME, ...m }; }).catch(() => {});
   if (tab === 'p' && id) return projectPage(id);
+  if (tab === 'edit' && id) return editorPage(id);
   if (tab === 'maker') return makerPage();
   if (tab === 'new') return newPage();
   if (tab === 'ai') return aiPage();
@@ -226,7 +227,7 @@ async function projectPage(id) {
   const finalFile = p.files['captioned.mp4'];
   const sel = p.skills?.length ? p.skills : ['roblox-reels', 'roblox-in-this-town', 'captions'];
   const tabs = [['story', 'Story'], ['skills', `Production Skills (${sel.length})`], ['settings', 'Characters, World & Settings'], ['export', 'Export'], ['engine', 'Engine']];
-  shell('maker', `<div class="card vm-toolbar"><span class="vm-title">${esc(p.title)}</span><span class="badge">${esc(p.format || 'In This Town')}</span>${badge(p.status)}
+  shell('maker', `<div class="card vm-toolbar"><span class="vm-title">${esc(p.title)}</span><span class="badge">${esc(p.format || 'In This Town')}</span>${badge(p.status)}<a class="btn small" href="#/edit/${p.id}" title="Scenes, camera, animation, voice, sound effects, captions and music">🎬 Open Editor</a>
     <div class="stages">${steps.map(([k, l]) => `<span class="${order.indexOf(k) < at ? 'done' : order.indexOf(k) === at || (k === 'queued_preview' && at === 2) || (k === 'rendering' && at === 4) ? 'on' : ''}">${l}</span>`).join('')}</div>
     <span class="spacer"></span>${!ed ? '' : p.musicForced ? '<span class="badge ok">Music: Yes (all videos)</span>' : `<label class="music-pick ${p.musicChoice ? '' : 'need'}"><span>Background music</span><select data-f="music">${p.musicChoice ? '' : '<option value="" selected disabled>Choose…</option>'}<option value="yes" ${p.musicChoice === 'yes' ? 'selected' : ''}>Yes</option><option value="no" ${p.musicChoice === 'no' ? 'selected' : ''}>No</option></select></label>`}${primary}</div>
   <div class="vm-body ${PJ.collapsed ? 'proj-collapsed' : ''}">
@@ -1189,4 +1190,128 @@ async function analyticsVideo(vid) {
       <div class="card stat"><b>${v.daily.available ? fmtN(sum('subscribersGained')) : NA}</b><span>Subscribers gained</span><small>in the period</small></div><div class="card stat"><b>${rev == null ? 'Not available' : money(rev, v.currency)}</b><span>Estimated revenue (YouTube)</span><small>${rev == null ? esc(v.revenue.reason) : 'in the period, reported by YouTube'}</small></div></div>
       <span class="eyebrow">Views per day</span>${v.daily.available ? lineChart(v.daily.rows.map((r) => ({ t: r.day, v: Number(r.views) })), { label: 'Views per day', fmt: (x) => x.toLocaleString() }) : `<p class="fine">${esc(v.daily.reason)}</p>`}
       ${v.snapshots.length > 1 ? `<span class="eyebrow">Total views recorded by BloxStash</span>${lineChart(v.snapshots.map((s) => ({ t: s.at.slice(0, 10), v: s.views })), { label: 'Total views' })}` : ''}</div></div>`);
+}
+
+// ------------------------------------------------------------------ video editor (#/edit/<project id>)
+// Shows what the render PC really used for the latest preview or video (scenes, camera, animation, voice lines,
+// sound effects, captions, music) and saves edits. Edits are applied by the render PC on the next render.
+const fmtT = (s) => (s == null ? '—' : `${Math.floor(s / 60)}:${String((s % 60).toFixed(1)).padStart(4, '0')}`);
+async function editorPage(id) {
+  let d, p;
+  try { [d, p] = await Promise.all([api(`/api/projects/${id}/editor`), api(`/api/projects/${id}`)]); } catch (e) { toast(e.message); location.hash = '#/videos'; return; }
+  const E = d.editor, ed = p.canWrite, S = { edits: JSON.parse(JSON.stringify(d.saved.edits || {})), sel: 0, tab: localStorage.getItem('bx.edTab') || 'scenes', dirty: false };
+  if (!S.edits.shots) S.edits.shots = {};
+  if (E && !S.edits.stickers) S.edits.stickersShown = true;
+  const cap = { maxWords: 3, case: 'upper', y: 0.715, size: 0.032, maxWidth: 0.64, keys: '', ...(E?.captions?.settings || {}), ...(d.saved.captions || {}) };
+  const voice = { voice: 'am_puck', speed: 1.3, ...(E?.voice || {}), ...(d.saved.voice || {}) };
+  const audio = { voiceGain: 1, musicGain: 0.55, sfxGain: 0.5, fade: 1.3, ...(E?.audio || {}), ...(d.saved.audio || {}) };
+  const stickers = S.edits.stickers ? S.edits.stickers.slice() : (E?.stickers || []).map((s) => ({ text: s.text, at: s.at, dur: s.dur, color: s.color }));
+  const kicks = S.edits.kicks ? S.edits.kicks.slice() : (E?.kicks || []).slice();
+  let flash = 'flash' in S.edits ? S.edits.flash : E?.flash ?? null, quiet = 'quiet' in S.edits ? S.edits.quiet : E?.quiet ?? null;
+  const lines = (d.saved.script || '').split('\n').filter((l) => l.trim());
+  const video = p.files['captioned.mp4']?.url || p.files['clean.mp4']?.url || null;
+  const total = E?.seconds || 60;
+  const pct = (s) => `${Math.max(0, Math.min(100, (s / total) * 100)).toFixed(2)}%`;
+  const block = (s0, s1, label, cls, attr = '') => `<button type="button" class="tl-b ${cls}" style="left:${pct(s0)};width:calc(${pct(Math.max(0.15, s1 - s0))} - 2px)" title="${esc(`${fmtT(s0)}–${fmtT(s1)} ${label}`)}" ${attr}>${esc(label)}</button>`;
+  const mark = (s, label, cls) => `<span class="tl-m ${cls}" style="left:${pct(s)}" title="${esc(`${fmtT(s)} ${label}`)}"></span>`;
+  const shotEdit = (sc) => (sc.n != null ? S.edits.shots[sc.n] || {} : {});
+  const opt = (list, cur, lab = (x) => x) => list.map((x) => { const [v, t] = Array.isArray(x) ? x : [x, lab(x)]; return `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`; }).join('');
+
+  function lanes() {
+    if (!E) return '';
+    return `<div class="tl"><div class="tl-ruler">${Array.from({ length: Math.floor(total / 5) + 1 }, (_, i) => `<span style="left:${pct(i * 5)}">${i * 5}s</span>`).join('')}</div>
+      <div class="tl-row"><b>Scenes / camera</b><div class="tl-lane"><span class="tl-head" id="tlHead"></span>${E.scenes.map((sc, i) => block(sc.start, sc.end, `${sc.n ?? '★'} ${(shotEdit(sc).camera ? E.options.cameras.find((c) => c[0] === shotEdit(sc).camera)?.[1] : sc.camera)}`, `cam ${i === S.sel ? 'sel' : ''} ${shotEdit(sc).camera || shotEdit(sc).pose || shotEdit(sc).expr ? 'edited' : ''}`, `data-a="ed-sel" data-i="${i}"`)).join('')}</div></div>
+      <div class="tl-row"><b>Voice / dialogue</b><div class="tl-lane">${E.lines.filter((l) => l.start != null).map((l) => block(l.start, l.end, l.text, `voice ${/["“]/.test(l.text) ? 'quote' : ''}`, `data-a="ed-seek" data-t="${l.start}"`)).join('')}</div></div>
+      <div class="tl-row"><b>Animation</b><div class="tl-lane">${E.animation.map((a) => block(a.start, a.end, `${a.who}: ${a.pose}`, 'anim', `data-a="ed-seek" data-t="${a.start}"`)).join('') || '<i class="fine">everyone stands still (no action in the story)</i>'}</div></div>
+      <div class="tl-row"><b>Sound effects</b><div class="tl-lane">${stickers.map((s) => mark(s.at, `pop "${s.text}"`, 'pop')).join('')}${kicks.map((k) => mark(k, 'thump', 'thump')).join('')}${flash != null ? mark(flash, 'reveal impact + flash', 'impact') : ''}${quiet ? block(quiet[0], quiet[1], 'quiet', 'quiet') : ''}</div></div>
+      <div class="tl-row"><b>Captions</b><div class="tl-lane">${E.captions.items.map((c) => block(c.in, c.out, c.text, 'capt', `data-a="ed-seek" data-t="${c.in}"`)).join('') || '<i class="fine">made with the final video</i>'}</div></div>
+      <div class="tl-row"><b>Music</b><div class="tl-lane">${E.music.enabled ? block(0, total, `${E.music.title || 'song'}${E.music.start != null ? ` (from ${fmtT(E.music.start)})` : ''}`, 'music') : '<i class="fine">no background music in this render</i>'}</div></div>
+      </div>`;
+  }
+  function inspector() {
+    if (!E) return '';
+    const sc = E.scenes[S.sel] || E.scenes[0], e = shotEdit(sc), dis = !ed || !sc.editable ? 'disabled' : '';
+    return `<div class="card ed-insp"><div class="story-head"><h3>Scene ${sc.n ?? '(creature reveal)'} · ${fmtT(sc.start)}–${fmtT(sc.end)}</h3><span class="badge">${esc(sc.subject || '—')}</span></div>
+      <p class="ed-words">“${esc(sc.words || '…')}”</p><p class="fine">${esc(sc.why)}${sc.speaking ? ' · speaking (lip sync)' : ''}</p>
+      <div class="form-3"><label><span>Camera</span><select data-e="camera" ${dis}><option value="">${esc(sc.camera)} (planned)</option>${opt(E.options.cameras, e.camera)}</select></label>
+      <label><span>Animation (${esc(sc.subject || 'subject')})</span><select data-e="pose" ${dis}><option value="">${esc(sc.pose)} (planned)</option>${opt(E.options.poses, e.pose)}</select></label>
+      <label><span>Face</span><select data-e="expr" ${dis}><option value="">${esc(sc.expr)} (planned)</option>${opt(E.options.exprs, e.expr)}</select></label></div>
+      <p class="fine">Lens ${sc.fov}° · ${sc.distance} m from the subject · ${esc(sc.move)}${sc.editable ? '' : ' · this kind of shot (dialogue over the shoulder, a place or a reveal) follows the story and cannot be changed here'}</p>
+      <div class="row"><button class="ghost small" data-a="ed-prev" ${S.sel ? '' : 'disabled'}>← Previous scene</button><button class="ghost small" data-a="ed-next" ${S.sel < E.scenes.length - 1 ? '' : 'disabled'}>Next scene →</button>${video ? `<button class="ghost small" data-a="ed-seek" data-t="${sc.start}">▶ Play from here</button>` : ''}</div></div>`;
+  }
+  function panel() {
+    const dis = ed ? '' : 'disabled';
+    if (S.tab === 'scenes') return E ? `<div class="table-wrap"><table class="ed-table"><tr><th>#</th><th>Time</th><th>Words</th><th>Who</th><th>Camera</th><th>Animation</th><th>Face</th></tr>${E.scenes.map((sc, i) => { const e = shotEdit(sc); return `<tr class="${i === S.sel ? 'sel' : ''}" data-a="ed-sel" data-i="${i}"><td>${sc.n ?? '★'}</td><td>${fmtT(sc.start)}</td><td>${esc(sc.words)}</td><td>${esc(sc.subject)}</td><td>${esc(e.camera ? `${E.options.cameras.find((c) => c[0] === e.camera)[1]} ✎` : sc.camera)}</td><td>${esc(e.pose ? `${e.pose} ✎` : sc.pose)}</td><td>${esc(e.expr ? `${e.expr} ✎` : sc.expr)}</td></tr>`; }).join('')}</table></div>` : '';
+    if (S.tab === 'voice') return `<p class="fine">Every line is spoken by the narrator voice; lines in "quotes" are dialogue (the speaking character's mouth moves). Changing a line changes the voice, timing and scenes of the next render.</p>
+      <div class="form-3"><label><span>Voice</span><select data-v="voice" ${dis}>${opt([['am_puck', 'Puck (male, playful)'], ['am_adam', 'Adam (male)'], ['am_michael', 'Michael (male)'], ['am_eric', 'Eric (male)'], ['af_heart', 'Heart (female)'], ['af_bella', 'Bella (female)'], ['af_nicole', 'Nicole (female, soft)'], ['bf_emma', 'Emma (British female)'], ['bm_george', 'George (British male)']], voice.voice)}</select></label>
+      <label><span>Speed (${voice.speed}×)</span><input type="range" min="0.8" max="1.6" step="0.05" value="${voice.speed}" data-v="speed" ${dis}></label><label><span>Voice volume (${audio.voiceGain})</span><input type="range" min="0" max="2" step="0.05" value="${audio.voiceGain}" data-au="voiceGain" ${dis}></label></div>
+      <div class="ed-lines">${lines.map((l, i) => { const t = E?.lines?.[i]; return `<label class="ed-line"><span>${t?.start != null ? `${fmtT(t.start)}–${fmtT(t.end)}` : `line ${i + 1}`}${/["“]/.test(l) ? ' · dialogue' : ''}</span><input data-line="${i}" value="${esc(l)}" ${dis}></label>`; }).join('')}</div>`;
+    if (S.tab === 'sfx') return `<p class="fine">Sound effects come from on-screen stickers (a pop on each), impacts (a thump) and the reveal flash. The quiet moment lowers the music.</p>
+      <h4>Stickers + pop sounds</h4><div class="ed-list">${stickers.map((s, i) => `<div class="row ed-sticker"><input data-st="${i}" data-k="text" value="${esc(s.text)}" maxlength="12" ${dis}><input type="number" step="0.1" min="0" max="${total}" data-st="${i}" data-k="at" value="${s.at}" ${dis}><span class="fine">s</span><input type="color" data-st="${i}" data-k="color" value="${esc(s.color || '#ffffff')}" ${dis}><button class="ghost small" data-a="ed-st-del" data-i="${i}" ${dis}>Remove</button></div>`).join('') || '<p class="fine">No stickers.</p>'}</div>
+      <button class="ghost small" data-a="ed-st-add" ${dis}>＋ Add sticker</button>
+      <h4>Impacts (thump)</h4><div class="row">${kicks.map((k, i) => `<span class="chip">${fmtT(k)} <button class="ghost small" data-a="ed-kick-del" data-i="${i}" ${dis}>×</button></span>`).join('') || '<span class="fine">none</span>'}<input type="number" step="0.1" min="0" max="${total}" id="kickAt" placeholder="seconds" style="width:110px" ${dis}><button class="ghost small" data-a="ed-kick-add" ${dis}>＋ Add impact</button></div>
+      <div class="form-3"><label><span>Reveal flash + impact at (s, empty = none)</span><input type="number" step="0.1" min="0" max="${total}" data-fx="flash" value="${flash ?? ''}" ${dis}></label><label><span>Quiet moment from (s)</span><input type="number" step="0.1" data-fx="q0" value="${quiet?.[0] ?? ''}" ${dis}></label><label><span>to (s)</span><input type="number" step="0.1" data-fx="q1" value="${quiet?.[1] ?? ''}" ${dis}></label></div>
+      <label><span>Sound effects volume (${audio.sfxGain})</span><input type="range" min="0" max="1.5" step="0.05" value="${audio.sfxGain}" data-au="sfxGain" ${dis}></label>`;
+    if (S.tab === 'captions') return `<div class="form-3"><label><span>Words at a time</span><select data-c="maxWords" ${dis}>${opt([[1, '1'], [2, '2'], [3, '3']].map(([v, t]) => [String(v), t]), String(cap.maxWords))}</select></label><label><span>Letters</span><select data-c="case" ${dis}>${opt([['upper', 'UPPERCASE'], ['lower', 'lowercase']], cap.case)}</select></label><label><span>Highlight words (comma separated)</span><input data-c="keys" value="${esc(cap.keys || '')}" ${dis}></label></div>
+      <div class="form-3"><label><span>Height on screen (${cap.y})</span><input type="range" min="0.5" max="0.8" step="0.005" data-c="y" value="${cap.y}" ${dis}></label><label><span>Text size (${cap.size})</span><input type="range" min="0.02" max="0.05" step="0.001" data-c="size" value="${cap.size}" ${dis}></label><label><span>Max width (${cap.maxWidth})</span><input type="range" min="0.4" max="0.68" step="0.01" data-c="maxWidth" value="${cap.maxWidth}" ${dis}></label></div>
+      <div class="ed-caps">${(E?.captions.items || []).map((c) => `<button class="ghost small" data-a="ed-seek" data-t="${c.in}">${fmtT(c.in)} ${esc(c.text)}</button>`).join('') || '<p class="fine">The caption list appears after the final video is rendered.</p>'}</div>`;
+    if (S.tab === 'music') return `<div class="form-3"><label><span>Background music for this video</span><select data-m="music" ${dis}>${opt([['', 'Choose…'], ['yes', 'Yes'], ['no', 'No']], d.saved.music || '')}</select></label><label><span>Music volume (${audio.musicGain})</span><input type="range" min="0" max="1.5" step="0.05" value="${audio.musicGain}" data-au="musicGain" ${dis}></label><label><span>Fade out (${audio.fade} s)</span><input type="range" min="0" max="5" step="0.1" value="${audio.fade}" data-au="fade" ${dis}></label></div>
+      <p class="fine">${E?.music?.enabled ? `Last render used "${esc(E.music.title || 'the song')}"${E.music.start != null ? ` from ${fmtT(E.music.start)} for ${E.music.usedSeconds ?? '?'} s` : ''}, cut exactly where the video ends.` : 'The last render had no background music.'} The song itself is chosen on the Auto Post page.</p>`;
+    return '';
+  }
+  const TABS = [['scenes', 'Scenes & camera'], ['voice', 'Voice & dialogue'], ['sfx', 'Sound effects'], ['captions', 'Captions'], ['music', 'Music']];
+  function draw() {
+    shell('maker', `<div class="card vm-toolbar"><a class="btn ghost small" href="#/p/${p.id}">← Project</a><span class="vm-title">${esc(p.title)}</span>${badge(p.status)}<span class="spacer"></span>
+      <span class="fine" id="edState">${S.dirty ? 'Unsaved changes' : 'Saved'}</span>${ed ? `<button class="ghost" data-a="ed-save">Save edits</button><button data-a="ed-render" ${['draft', 'failed', 'cancelled', 'stills_ready', 'done'].includes(p.status) ? '' : 'disabled'}>Save & re-render</button>` : ''}</div>
+      ${E ? `<p class="fine">${E.scenes.length} scenes · ${fmtT(E.seconds)} · world: ${esc(E.world.name)} · cast: ${esc(E.cast.map((c) => `${c.name} (${c.role})`).join(', '))} · from the render PC's last ${p.files['captioned.mp4'] ? 'video' : 'preview'}${E.receivedAt ? `, ${esc(new Date(E.receivedAt).toLocaleString())}` : ''}</p>`
+        : `<div class="callout">The scene timeline appears after the render PC makes this project's preview (press Approve Story on the project page)${d.pcOnline ? '' : '. The render PC is offline right now'}. You can already edit the dialogue, voice, captions and music below.</div>`}
+      <div class="ed-top">${video ? `<video id="edVid" src="${esc(video)}" controls playsinline preload="metadata"></video>` : p.files['sheet.jpg'] ? `<img class="ed-sheet" src="${esc(p.files['sheet.jpg'].url)}" alt="Preview stills">` : '<div class="ed-empty fine">No video yet</div>'}${inspector()}</div>
+      ${lanes()}
+      <div class="card"><div class="vm-tabs">${TABS.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" data-a="ed-tab" data-v="${k}">${t}</button>`).join('')}</div><div class="ed-panel">${panel()}</div></div>
+      <p class="fine">Edits are saved on the website and used by the render PC the next time this video is rendered (Save & re-render makes a new preview first). Nothing already rendered is changed.</p>`, ['Video Editor', 'Scenes, camera, animation, voice, sound, captions and music']);
+    const v = $('#edVid');
+    if (v && E) v.addEventListener('timeupdate', () => { const h = $('#tlHead'); if (h) h.style.left = pct(v.currentTime); const i = E.scenes.findIndex((s) => v.currentTime >= s.start && v.currentTime < s.end); if (i >= 0 && i !== S.sel && !v.paused) { S.sel = i; const box = $('.ed-insp'); if (box) box.outerHTML = inspector(); app.querySelectorAll('.tl-b.cam').forEach((b, k) => b.classList.toggle('sel', k === i)); } });
+    onClick = async (e) => {
+      const b = e.target.closest('[data-a]'); if (!b) return;
+      const a = b.dataset.a;
+      if (a === 'ed-sel') { S.sel = Number(b.dataset.i); return draw(); }
+      if (a === 'ed-prev' || a === 'ed-next') { S.sel += a === 'ed-next' ? 1 : -1; return draw(); }
+      if (a === 'ed-seek') { const vv = $('#edVid'); if (vv) { vv.currentTime = Number(b.dataset.t) || 0; vv.play().catch(() => {}); } return; }
+      if (a === 'ed-tab') { S.tab = b.dataset.v; localStorage.setItem('bx.edTab', S.tab); return draw(); }
+      if (a === 'ed-st-add') { stickers.push({ text: '!!!', at: E?.scenes[S.sel]?.start ?? 1, dur: 0.8, color: '#ffd21f' }); S.edits.stickers = stickers; return dirty(true); }
+      if (a === 'ed-st-del') { stickers.splice(Number(b.dataset.i), 1); S.edits.stickers = stickers; return dirty(true); }
+      if (a === 'ed-kick-add') { const t = Number($('#kickAt').value); if (!Number.isFinite(t) || $('#kickAt').value === '') return toast('Type the time in seconds first.'); kicks.push(t); kicks.sort((x, y) => x - y); S.edits.kicks = kicks; return dirty(true); }
+      if (a === 'ed-kick-del') { kicks.splice(Number(b.dataset.i), 1); S.edits.kicks = kicks; return dirty(true); }
+      if (a === 'ed-save' || a === 'ed-render') {
+        try {
+          await save();
+          if (a === 'ed-render') { await api(`/api/projects/${id}/approve-story`, 'POST'); toast('Saved. The render PC makes a new preview with your edits.'); location.hash = `#/p/${id}`; return; }
+          toast('Edits saved'); return editorPage(id);
+        } catch (er) { toast(er.message); }
+      }
+    };
+    onChange = (e) => {
+      const t = e.target;
+      if (t.dataset.e) { const sc = E.scenes[S.sel]; const cur = { ...(S.edits.shots[sc.n] || {}) }; if (t.value) cur[t.dataset.e] = t.value; else delete cur[t.dataset.e]; if (Object.keys(cur).length) S.edits.shots[sc.n] = cur; else delete S.edits.shots[sc.n]; return dirty(true); }
+      if (t.dataset.v) { voice[t.dataset.v] = t.dataset.v === 'speed' ? Number(t.value) : t.value; S.voiceDirty = true; return dirty(true); }
+      if (t.dataset.au) { audio[t.dataset.au] = Number(t.value); S.audioDirty = true; return dirty(true); }
+      if (t.dataset.c) { cap[t.dataset.c] = ['y', 'size', 'maxWidth', 'maxWords'].includes(t.dataset.c) ? Number(t.value) : t.value; S.capDirty = true; return dirty(true); }
+      if (t.dataset.m) { S.music = t.value; return dirty(false); }
+      if (t.dataset.line != null) { lines[Number(t.dataset.line)] = t.value; S.scriptDirty = true; return dirty(false); }
+      if (t.dataset.st != null) { const s = stickers[Number(t.dataset.st)]; s[t.dataset.k] = t.dataset.k === 'at' ? Number(t.value) : t.value; S.edits.stickers = stickers; return dirty(false); }
+      if (t.dataset.fx) { if (t.dataset.fx === 'flash') { flash = t.value === '' ? null : Number(t.value); S.edits.flash = flash; } else { const q0 = $('[data-fx="q0"]').value, q1 = $('[data-fx="q1"]').value; quiet = q0 !== '' && q1 !== '' ? [Number(q0), Number(q1)] : null; S.edits.quiet = quiet; } return dirty(false); }
+    };
+  }
+  function dirty(redraw) { S.dirty = true; if (redraw) draw(); else { const s = $('#edState'); if (s) s.textContent = 'Unsaved changes'; } }
+  async function save() {
+    const body = { edits: { shots: S.edits.shots, ...(S.edits.stickers ? { stickers } : {}), ...(S.edits.kicks ? { kicks } : {}), ...('flash' in S.edits ? { flash } : {}), ...('quiet' in S.edits ? { quiet } : {}) } };
+    if (S.capDirty) body.captions = cap;
+    if (S.voiceDirty) body.voice = voice;
+    if (S.audioDirty) body.audio = audio;
+    if (S.music) body.music = S.music;
+    if (S.scriptDirty) body.script = lines.join('\n');
+    await api(`/api/projects/${id}`, 'PUT', body);
+    S.dirty = false;
+  }
+  draw();
 }

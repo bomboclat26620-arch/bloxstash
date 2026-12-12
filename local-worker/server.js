@@ -34,6 +34,7 @@ import * as hub from './skill-hub.js';
 import * as skillFactory from './skill-factory.js';
 import * as chargen from './chargen.js';
 import * as fullvideo from './fullvideo.js';
+import { cleanEdits, buildEditorData } from './editor.js';
 import { radarBrief } from './radar-brief.js';
 
 const PORT = Number(process.env.WORKER_PORT || 5200);
@@ -293,6 +294,7 @@ route('GET', /^\/api\/video-projects\/([\w-]+)$/, (req, m) => {
   const hasPlan = fs.existsSync(path.join(projectDir(p.id), 'src', 'bx', 'plan.json'));
   return { ...p, job: live, jobs: jobsAll.slice(0, 10), stills, hasPlan, dir: projectDir(p.id) };
 });
+route('GET', /^\/api\/video-projects\/([\w-]+)\/editor$/, (req, m) => buildEditorData(getProject(m[1]), projectDir(m[1])) || (() => { throw httpErr(404, 'no scene plan yet: the preview has not been made'); })());
 route('PUT', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
   const b = await json(req);
   const p = getProject(m[1]); // loaded after the body: a story-writer save made meanwhile is not overwritten
@@ -318,6 +320,7 @@ route('PUT', /^\/api\/video-projects\/([\w-]+)$/, async (req, m) => {
   if (b.captions) p.captions = { maxWords: Math.max(1, Math.min(3, Number(b.captions.maxWords) || 3)), keys: str(b.captions.keys, 200).toUpperCase(), case: b.captions.case === 'lower' ? 'lower' : 'upper', y: Math.max(0.5, Math.min(0.8, Number(b.captions.y) || 0.715)), size: Math.max(0.02, Math.min(0.05, Number(b.captions.size) || 0.032)), maxWidth: Math.max(0.4, Math.min(0.68, Number(b.captions.maxWidth) || 0.64)) };
   const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
   if (b.music) p.music = cleanMusic(b.music, p.music || MUSIC_DEFAULT);
+  if ('edits' in b) p.edits = cleanEdits(b.edits, 120);
   if (b.audio) p.audio = { voiceGain: num(b.audio.voiceGain, 1, 0, 2), musicGain: num(b.audio.musicGain, 0.55, 0, 1.5), sfxGain: num(b.audio.sfxGain, 0.5, 0, 1.5), fade: num(b.audio.fade, 1.3, 0, 5), musicFile: b.audio.removeMusic ? '' : p.audio.musicFile };
   if ('script' in b) {
     const s = str(b.script, 8000).split('\n').map((x) => x.trim()).filter(Boolean).join('\n');

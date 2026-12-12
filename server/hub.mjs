@@ -32,6 +32,7 @@ import { makeRouterHub, ROUTER_SCHEMA } from './ai-router-hub.mjs';
 import { makeMusicHub, PART_LIMIT } from './music-hub.mjs';
 import { makePackagesHub, PACKAGES_SCHEMA, INLINE_LIMIT } from './packages-hub.mjs';
 import { DURATION, clampTarget } from '../local-worker/duration.js';
+import { cleanEdits } from '../local-worker/editor.js';
 import { makeSocial, SOCIAL_SCHEMA, YT_SCOPES, MODES, PLATFORM_STATUS, cleanRules } from './social.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -366,6 +367,10 @@ async function apiRoutes(req, res, url, u) {
     await db.q('INSERT INTO projects(id,owner_id,visibility,data,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, u.id, b.visibility === 'shared' ? 'shared' : 'private', JSON.stringify(data), 'draft', now(), now()]);
     return send(res, 200, await view(u, await loadP(id)));
   }
+  if ((x = p.match(/^\/api\/projects\/([\w-]+)\/editor$/)) && m === 'GET') {
+    const pr = await getP(u, x[1]), e = await metaGet(`editor:${pr.id}`, null);
+    return send(res, 200, { available: !!e, editor: e, saved: { edits: pr.data.edits || {}, captions: pr.data.captions || null, voice: pr.data.voice || null, audio: pr.data.audio || null, music: pr.data.music ?? null, script: pr.data.script || '' }, status: pr.status, pcOnline: (await agentInfo()).online });
+  }
   if ((x = p.match(/^\/api\/projects\/([\w-]+)$/))) {
     if (m === 'GET') return send(res, 200, await view(u, await getP(u, x[1])));
     if (m === 'PUT') {
@@ -379,6 +384,10 @@ async function apiRoutes(req, res, url, u) {
       }
       for (const k of ['title', 'premise', 'tone', 'ending']) if (k in b) pr.data[k] = STR(b[k], k === 'premise' ? 4000 : 160);
       if ('targetSeconds' in b) pr.data.targetSeconds = clampTarget(b.targetSeconds);
+      if ('edits' in b) pr.data.edits = cleanEdits(b.edits, 120);
+      if (b.captions && typeof b.captions === 'object') pr.data.captions = { maxWords: Math.max(1, Math.min(3, Number(b.captions.maxWords) || 3)), case: b.captions.case === 'lower' ? 'lower' : 'upper', y: Math.max(0.5, Math.min(0.8, Number(b.captions.y) || 0.715)), size: Math.max(0.02, Math.min(0.05, Number(b.captions.size) || 0.032)), maxWidth: Math.max(0.4, Math.min(0.68, Number(b.captions.maxWidth) || 0.64)), keys: STR(b.captions.keys, 200).toUpperCase() };
+      if (b.voice && typeof b.voice === 'object') pr.data.voice = { engine: 'kokoro', voice: /^[a-z]{2}_[a-z]+$/.test(String(b.voice.voice)) ? String(b.voice.voice) : 'am_puck', speed: Math.max(0.8, Math.min(1.6, Number(b.voice.speed) || 1.3)) };
+      if (b.audio && typeof b.audio === 'object') { const n = (v, d, lo, hi) => { const q = Number(v); return Number.isFinite(q) ? Math.max(lo, Math.min(hi, q)) : d; }; pr.data.audio = { voiceGain: n(b.audio.voiceGain, 1, 0, 2), musicGain: n(b.audio.musicGain, 0.55, 0, 1.5), sfxGain: n(b.audio.sfxGain, 0.5, 0, 1.5), fade: n(b.audio.fade, 1.3, 0, 5), musicFile: '' }; }
       if (Array.isArray(b.castIds)) pr.data.castIds = b.castIds.slice(0, 6).map((c) => STR(c, 60));
       if (b.worldId) pr.data.worldId = STR(b.worldId, 60);
       if (b.visibility && pr.owner_id === u.id) pr.visibility = b.visibility === 'shared' ? 'shared' : 'private';
@@ -653,6 +662,7 @@ async function agentRoutes(req, res, url) {
   // a restarted agent takes back its unfinished jobs at once (it reattaches to renders still running on the PC)
   if (p === '/agent/hello' && b.restarted) await db.q("UPDATE jobs SET state='queued', attempts=attempts+1, updated_at=$1 WHERE state='running'", [now()]);
   if (p === '/agent/hello' && Array.isArray(b.skills)) await metaSet('pcSkills', { at: now(), skills: b.skills.slice(0, 100).map((k) => ({ name: STR(k.name, 60), title: STR(k.title, 80), description: STR(k.description, 400), version: STR(k.version, 40) || null, commit: STR(k.commit, 40) || null, enabled: !!k.enabled, mandatory: !!k.mandatory, valid: k.valid !== false, problems: (k.problems || []).slice(0, 5).map((x) => STR(x, 200)), files: Number(k.files) || 0, repo: STR(k.repo, 120) || null, url: STR(k.url, 200) || null, installedAt: STR(k.installedAt, 40) || null })) });
+  if (p === '/agent/editor') { const id = STR(b.projectId, 60); if (!id || !(await db.one('SELECT id FROM projects WHERE id=$1', [id])) || !b.editor || typeof b.editor !== 'object') return send(res, 404, { error: 'no such project' }); await metaSet(`editor:${id}`, { ...b.editor, receivedAt: now() }); return send(res, 200, { ok: true }); }
   if (p === '/agent/tick') return send(res, 200, await social.tick());
   if (p === '/agent/library-changes') return send(res, 200, { changes: await ws.agentPending() });
   if (p === '/agent/hello' && b.music) await music.fromPc(b.music);

@@ -23,6 +23,7 @@ import { DURATION, framesFor, checkSeconds, fitAdvice, clampTarget, DurationErro
 const DEFAULT_GL = process.env.RENDER_GL || (process.platform === 'win32' ? 'angle' : 'swangle');
 export { PY } from './python.js'; // one engine Python for every step (see python.js)
 import { PY, requirePython } from './python.js';
+import { applyEdits } from './editor.js';
 const SKILL = path.join(ROOT, '.claude', 'skills', 'roblox-reels', 'scripts');
 const PYDIR = path.join(ROOT, 'local-worker', 'py');
 const REMOTION = path.join(ENGINE, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
@@ -294,7 +295,9 @@ const STEP_FN = {
     const pre = PRESETS[p.output.preset];
     syncEngine(dir); // keep the project's engine code in step with the template (per-video data lives only in plan.json)
     if (!checkSeconds(framesFor(seconds) / DURATION.fps).ok) throw new Error(`Narration gives ${(framesFor(seconds) / DURATION.fps).toFixed(2)} s, outside ${DURATION.min}-${DURATION.max} s: regenerate the voice.`);
-    const { plan, report } = planVideo({ title: p.title, lines: scriptLines(p), words, cast, world, backgrounds: bg.list, fps: p.output.fps, width: 1080, height: 1920, voiceSeconds: seconds, library: lib.characters, style: cleanStyle(p.style || savedStyle()), charStyle: characterStyle() });
+    const planned = planVideo({ title: p.title, lines: scriptLines(p), words, cast, world, backgrounds: bg.list, fps: p.output.fps, width: 1080, height: 1920, voiceSeconds: seconds, library: lib.characters, style: cleanStyle(p.style || savedStyle()), charStyle: characterStyle() });
+    const { plan, applied } = applyEdits(planned.plan, p.edits), report = planned.report;
+    if (applied.length) { report.edits = applied; log(job, `your edits applied: ${applied.join('; ')}`); }
     log(job, `style: ${JSON.stringify(plan.style)}`);
     writeJSON(path.join(dir, 'src', 'bx', 'plan.json'), plan);
     log(job, `plan: ${report.shots} shots, mean ${report.meanShotSeconds}s, ${report.totalFrames} frames (${pre.w}x${pre.h} output)`);

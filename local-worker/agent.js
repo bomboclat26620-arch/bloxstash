@@ -94,7 +94,7 @@ async function runJob({ job, project, library, music }) {
   const fail = async (stage, message) => { const p = readJSON(path.join(projectDir(localId), 'project.json'), {}); await hub('/agent/fail', { jobId: job.id, stage, error: message, durationCheck: p.durationCheck }); log('failed:', message); };
   try {
     if (job.kind === 'preview') {
-      if (!adopt) await worker('PUT', `/api/video-projects/${localId}`, { title: project.title, premise: project.premise, castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, script: project.script, ...(project.skills?.length ? { skills: project.skills } : {}) });
+      if (!adopt) await worker('PUT', `/api/video-projects/${localId}`, { title: project.title, premise: project.premise, castIds: project.castIds, worldId: project.worldId, targetSeconds: project.targetSeconds, script: project.script, ...(project.skills?.length ? { skills: project.skills } : {}), edits: project.edits || {}, ...(project.captions ? { captions: project.captions } : {}), ...(project.voice ? { voice: project.voice } : {}), ...(project.audio ? { audio: project.audio } : {}) });
       if (!adopt) await worker('POST', `/api/video-projects/${localId}/approve`, { what: 'script' });
       const lj = adopt || await worker('POST', '/api/video-jobs', { projectId: localId, what: 'preview' });
       const j = await follow(job.id, lj.id);
@@ -103,6 +103,7 @@ async function runJob({ job, project, library, music }) {
       const p = readJSON(path.join(projectDir(localId), 'project.json'), {});
       const files = [await upload(job.id, 'sheet.jpg', path.join(projectDir(localId), 'out', 'stills', 'sheet.jpg'), 'image/jpeg')];
       await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck });
+      await sendEditor(project.id, localId).catch((e) => log(`editor data not sent: ${e.message}`));
       log('stills uploaded; waiting for approval online');
     } else {
       if (!adopt && project.skills?.length) await worker('PUT', `/api/video-projects/${localId}`, { skills: project.skills }); // the website's current selection
@@ -124,10 +125,25 @@ async function runJob({ job, project, library, music }) {
       const dl = await worker('GET', `/api/downloads/${localId}--v${v.v}`).catch(() => null);
       const qa = readJSON(path.join(vd, 'qa.json'), {});
       await hub('/agent/done', { jobId: job.id, files, durationCheck: p.durationCheck, qa: { passed: qa.passed, warnings: (qa.checks || []).filter((c) => c.status === 'warn').length }, video: dl ? { duration: dl.duration, width: dl.width, height: dl.height, fps: dl.fps, size: dl.size } : { duration: v.seconds } });
+      await sendEditor(project.id, localId).catch((e) => log(`editor data not sent: ${e.message}`));
       log(`video uploaded (${files.length} files)`);
     }
   } catch (e) { await fail(job.kind, e.message).catch(() => {}); }
 }
+
+/** the scene, camera, animation, sound and caption data of a project, for the website's editor (only when it changed) */
+const EDITOR_SEEN = path.join(ENGINE, 'agent-editor.json');
+async function sendEditor(hubId, localId) {
+  const e = await worker('GET', `/api/video-projects/${localId}/editor`).catch(() => null);
+  if (!e) return false;
+  const stamp = JSON.stringify({ ...e, builtAt: 0 }), seen = readJSON(EDITOR_SEEN, {});
+  const hash = String(stamp.length) + ':' + [...stamp].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
+  if (seen[hubId] === hash) return false;
+  await hub('/agent/editor', { projectId: hubId, editor: e });
+  seen[hubId] = hash; writeJSON(EDITOR_SEEN, seen);
+  return true;
+}
+async function syncEditors() { let n = 0; for (const [hubId, localId] of Object.entries(readJSON(MAP, {}))) if (fs.existsSync(projectDir(localId)) && await sendEditor(hubId, localId).catch(() => false)) n++; return n; }
 
 /** the installed skills on this PC, without local paths (shown on the website's Skills page) */
 async function pcSkills() {
@@ -182,12 +198,13 @@ async function applyPackages() {
   }
   return any;
 }
-let lastLib = 0, first = true;
+let lastLib = 0, first = true, lastEd = 0;
 for (;;) {
   try {
     if (await applyLibraryChanges()) lastLib = 0; // edits made on the website: apply them here, then sync at once
     if (await applyPackages()) lastLib = 0; // report the new skill list straight away
     if (Date.now() - lastLib > 10 * 60000) { const lib = await worker('GET', '/api/library'); await hub('/agent/hello', { library: lib, skills: await pcSkills(), music: await worker('GET', '/api/music').catch(() => null), restarted: first }); first = false; lastLib = Date.now(); log('library synced'); }
+    if (Date.now() - lastEd > 5 * 60000) { lastEd = Date.now(); const n = await syncEditors(); if (n) log(`editor data sent for ${n} project(s)`); }
     const c = await hub('/agent/claim');
     if (c.job) await runJob(c);
     else await sleep(15000);
