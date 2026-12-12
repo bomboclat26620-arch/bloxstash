@@ -10,11 +10,14 @@ let onClick = null, onChange = null;
 app.addEventListener('click', (e) => onClick && onClick(e));
 app.addEventListener('change', (e) => onChange && onChange(e));
 async function api(path, method = 'GET', body) {
-  const r = await fetch(path, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-BloxStash': '1' }, body: body ? JSON.stringify(body) : undefined });
+  let r;
+  // the browser says only "Failed to fetch" when no answer arrives at all: say what that means
+  try { r = await fetch(path, { method, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-BloxStash': '1' }, body: body ? JSON.stringify(body) : undefined }); }
+  catch { throw Object.assign(new Error(navigator.onLine === false ? 'You are offline. Reconnect to the internet and try again; nothing was lost.' : 'No answer from the website (your connection dropped or the server was restarting). Try again in a moment; nothing was lost.'), { status: 0 }); }
   const d = await r.json().catch(() => ({}));
   // session ended while signed in: show the sign-in screen once (never retry in a loop)
   if (r.status === 401 && path.startsWith('/api/')) { if (ME) { ME = null; clearInterval(timer); start(); } throw Object.assign(new Error('Signed out'), { status: 401 }); }
-  if (!r.ok) throw Object.assign(new Error(d.error || r.statusText), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(d.error || (r.status === 504 || r.status === 502 ? `The server took too long to answer (HTTP ${r.status}). Try again; nothing was lost.` : `The server could not finish this (HTTP ${r.status}). Try again.`)), { status: r.status });
   return d;
 }
 function toast(t) { const el = $('#toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => { el.style.display = 'none'; }, 4200); }
